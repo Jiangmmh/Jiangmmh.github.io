@@ -1,0 +1,1576 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto" data-theme="auto">
+
+<head><script src="/livereload.js?mindelay=10&amp;v=2&amp;port=1313&amp;path=livereload" data-no-instant defer></script><meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<meta name="robots" content="index, follow">
+<title>LKD阅读笔记-第五章-系统调用 | Minghan的博客</title>
+<meta name="keywords" content="Linux内核设计与实现, 系统调用">
+<meta name="description" content="一、系统调用：用户空间与内核空间的桥梁
+1.1 为什么需要系统调用？
+在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
+这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
+用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
+
+读取磁盘文件，需要操作系统提供文件系统和块设备支持。
+创建进程，需要操作系统分配资源并建立进程控制结构。
+申请内存，需要操作系统管理虚拟地址空间和物理内存。
+访问网络，需要操作系统提供网络协议栈和网卡驱动。
+
+如果允许用户程序直接执行这些操作，将会带来严重的问题：
+
+安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。
+资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。
+系统稳定性问题：用户程序中的错误可能直接破坏整个系统。
+抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。
+
+因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
+这就是系统调用（System Call）。
+系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
+例如：
+#include &lt;fcntl.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(void)
+{
+    int fd = open(&#34;hello.txt&#34;, O_RDONLY);
+
+    if (fd &lt; 0)
+        return 1;
+
+    char buf[128];
+    ssize_t n = read(fd, buf, sizeof(buf));
+
+    close(fd);
+
+    return 0;
+}
+这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
+需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
+1.2 用户空间与内核空间
+现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
+以 x86 架构为例，通常涉及：
+
+Ring 0：最高特权级，Linux 内核运行在这一层。
+Ring 3：较低特权级，普通用户程序运行在这一层。
+
+用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
+当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
+需要区分两个概念：
+
+特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。
+进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。
+
+二者不是一回事。">
+<meta name="author" content="">
+<link rel="canonical" href="http://localhost:1313/posts/lkd05/">
+<link crossorigin="anonymous" href="/assets/css/stylesheet.f9490c4bd2e7d3fd9e21909b0bc528878329710db51c69d38b7057b37e889c1d.css" integrity="sha256-&#43;UkMS9Ln0/2eIZCbC8Uoh4MpcQ21HGnTi3BXs36InB0=" rel="preload stylesheet" as="style">
+<link rel="icon" href="http://localhost:1313/favicon.ico">
+<link rel="icon" type="image/png" sizes="16x16" href="http://localhost:1313/favicon-16x16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="http://localhost:1313/favicon-32x32.png">
+<link rel="apple-touch-icon" href="http://localhost:1313/apple-touch-icon.png">
+<link rel="mask-icon" href="http://localhost:1313/safari-pinned-tab.svg">
+<meta name="theme-color" content="#2e2e33">
+<meta name="msapplication-TileColor" content="#2e2e33">
+<link rel="alternate" hreflang="en" href="http://localhost:1313/posts/lkd05/">
+<noscript>
+    <style>
+        #theme-toggle,
+        .top-link {
+            display: none;
+        }
+
+    </style>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --theme: rgb(29, 30, 32);
+                --entry: rgb(46, 46, 51);
+                --primary: rgb(218, 218, 219);
+                --secondary: rgb(155, 156, 157);
+                --tertiary: rgb(65, 66, 68);
+                --content: rgb(196, 196, 197);
+                --code-block-bg: rgb(46, 46, 51);
+                --code-bg: rgb(55, 56, 62);
+                --border: rgb(51, 51, 51);
+                color-scheme: dark;
+            }
+
+            .list {
+                background: var(--theme);
+            }
+
+            .toc {
+                background: var(--entry);
+            }
+        }
+
+    </style>
+</noscript>
+<script>
+    if (localStorage.getItem("pref-theme") === "dark") {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else if (localStorage.getItem("pref-theme") === "light") {
+       document.querySelector("html").dataset.theme = 'light';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else {
+        document.querySelector("html").dataset.theme = 'light';
+    }
+
+</script>
+<link
+  rel="stylesheet"
+  href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css"
+>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/contrib/auto-render.min.js"></script>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement !== "function") {
+      console.error("KaTeX auto-render 加载失败");
+      return;
+    }
+
+    document.querySelectorAll(".post-content, .book-content").forEach(function (element) {
+      renderMathInElement(element, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  });
+</script>
+
+<meta property="og:url" content="http://localhost:1313/posts/lkd05/">
+  <meta property="og:site_name" content="Minghan的博客">
+  <meta property="og:title" content="LKD阅读笔记-第五章-系统调用">
+  <meta property="og:description" content="一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
+这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
+用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
+读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：
+安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
+这就是系统调用（System Call）。
+系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
+例如：
+#include &lt;fcntl.h&gt; #include &lt;unistd.h&gt; int main(void) { int fd = open(&#34;hello.txt&#34;, O_RDONLY); if (fd &lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
+需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
+1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
+以 x86 架构为例，通常涉及：
+Ring 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
+当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
+需要区分两个概念：
+特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="article">
+    <meta property="article:section" content="posts">
+    <meta property="article:published_time" content="2026-11-17T21:32:53+08:00">
+    <meta property="article:modified_time" content="2026-11-17T21:32:53+08:00">
+    <meta property="article:tag" content="Linux内核设计与实现">
+    <meta property="article:tag" content="系统调用">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="LKD阅读笔记-第五章-系统调用">
+  <meta name="twitter:description" content="一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
+这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
+用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
+读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：
+安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
+这就是系统调用（System Call）。
+系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
+例如：
+#include &lt;fcntl.h&gt; #include &lt;unistd.h&gt; int main(void) { int fd = open(&#34;hello.txt&#34;, O_RDONLY); if (fd &lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
+需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
+1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
+以 x86 架构为例，通常涉及：
+Ring 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
+当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
+需要区分两个概念：
+特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。">
+
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position":  1 ,
+      "name": "Posts",
+      "item": "http://localhost:1313/posts/"
+    }, 
+    {
+      "@type": "ListItem",
+      "position":  2 ,
+      "name": "LKD阅读笔记-第五章-系统调用",
+      "item": "http://localhost:1313/posts/lkd05/"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "LKD阅读笔记-第五章-系统调用",
+  "name": "LKD阅读笔记-第五章-系统调用",
+  "description": "一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。\n这种划分并不是简单的软件组织方式，而是一种重要的安全机制。\n用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：\n读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：\n安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。\n这就是系统调用（System Call）。\n系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。\n例如：\n#include \u0026lt;fcntl.h\u0026gt; #include \u0026lt;unistd.h\u0026gt; int main(void) { int fd = open(\u0026#34;hello.txt\u0026#34;, O_RDONLY); if (fd \u0026lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。\n需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。\n1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。\n以 x86 架构为例，通常涉及：\nRing 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。\n当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。\n需要区分两个概念：\n特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。\n",
+  "keywords": [
+    "Linux内核设计与实现", "系统调用"
+  ],
+  "articleBody": "一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。\n这种划分并不是简单的软件组织方式，而是一种重要的安全机制。\n用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：\n读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：\n安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。\n这就是系统调用（System Call）。\n系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。\n例如：\n#include #include int main(void) { int fd = open(\"hello.txt\", O_RDONLY); if (fd \u003c 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。\n需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。\n1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。\n以 x86 架构为例，通常涉及：\nRing 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。\n当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。\n需要区分两个概念：\n特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。\n执行系统调用通常需要发生用户态到内核态的切换，但不意味着一定会发生进程切换。\n例如，一个简单的 getpid() 系统调用只需要内核返回当前进程的 PID，通常不需要调度其他进程运行。\n而 read() 如果需要等待磁盘数据，则可能使当前进程进入睡眠状态，调度器随后可能选择其他进程运行。\n因此，系统调用既是用户空间与内核空间之间的接口，也是内核执行进程相关操作的重要入口。\n二、API、POSIX 与 C 标准库 2.1 API 不等于系统调用 在应用程序开发中，我们通常直接使用 C 标准库或 POSIX API 提供的接口。\n例如：\n#include ssize_t n = read(fd, buf, sizeof(buf)); 这里调用的 read() 是一个用户空间函数接口。\n它与内核中的实际系统调用入口并不是同一个概念。\n理解这一区别非常重要：\nAPI（Application Programming Interface）：应用程序使用的软件接口。 POSIX：定义操作系统接口和行为的一系列标准。 C 标准库（libc）：提供 C 语言运行环境和大量用户空间接口。 System Call：操作系统内核提供的服务入口。 它们之间的关系可以理解为：\n应用程序 | | 调用 read() v POSIX / libc API | | 系统调用封装 v 系统调用入口 | | 参数解析、权限检查 v 内核系统调用实现 | v VFS / 文件系统 / 设备驱动 需要注意，POSIX API 与 Linux 系统调用并不是严格的一一对应关系。\n例如：\n某些库函数可能完全在用户空间实现，不需要进入内核。 某些 API 可能由多个系统调用组合实现。 某些 Linux 系统调用可能没有完全对应的 POSIX 标准接口。 2.2 为什么需要 C 标准库？ 理论上，用户程序可以直接执行系统调用指令，而不经过 libc。\n但是，这会让应用程序承担很多底层工作：\n确定系统调用编号。 按照特定架构的调用约定传递参数。 执行系统调用指令。 处理内核返回值。 将内核错误码转换成应用程序熟悉的错误处理方式。 C 标准库将这些细节封装起来，为应用程序提供统一、方便的接口。\n以 Linux 中的 read() 为例：\nssize_t read(int fd, void *buf, size_t count); 应用程序调用 read() 后，libc 中的封装代码会按照当前架构规定的方式发起系统调用。\n系统调用完成后，内核返回结果：\n成功时返回实际读取的字节数。 失败时返回负错误码。 libc 通常会将负错误码转换为：\nreturn -1; errno = 对应的错误码; 因此，应用程序看到的是 -1 和 errno，而不是直接看到内核内部的负错误码。\n例如：\nssize_t n = read(fd, buf, sizeof(buf)); if (n == -1) { perror(\"read\"); } 这里的 errno 是 libc 提供的用户空间错误处理机制。\n关键理解：libc 是系统调用的重要封装层，但它本身并不是内核的一部分。\n三、系统调用的工作原理 3.1 系统调用的基本执行流程 理解系统调用最重要的是掌握它的完整执行路径。\n以应用程序调用 read() 为例：\nUser Space +--------------------------------+ | Application | | | | read(fd, buf, size) | +--------------------------------+ | v +--------------------------------+ | C Library | | | | read() wrapper | | | | 设置系统调用号和参数 | +--------------------------------+ | v ========== 特权级切换 ============= | v Kernel Space +--------------------------------+ | System Call Entry | | | | 保存寄存器和执行上下文 | | 解析系统调用号 | +--------------------------------+ | v +--------------------------------+ | System Call Table | | | | sys_read() | +--------------------------------+ | v +--------------------------------+ | VFS / Filesystem | | | | 读取文件数据 | +--------------------------------+ | v +--------------------------------+ | Return to User | | | | 返回读取结果 | +--------------------------------+ | v User Space 整个过程可以分为以下几个阶段：\n应用程序调用 libc 提供的接口。 libc 根据架构调用约定准备系统调用号和参数。 CPU 执行专门的系统调用指令，进入内核。 内核入口代码保存必要的执行上下文。 内核根据系统调用号找到对应的处理函数。 执行具体的系统调用逻辑。 内核将返回值放入约定的寄存器。 CPU 返回用户态，应用程序继续执行。 其中最核心的部分是系统调用入口和系统调用表。\n3.2 系统调用号（System Call Number） 内核需要知道用户程序究竟想调用哪个系统调用。\n例如：\nread() write() open() close() getpid() 系统调用号就是用于标识系统调用的整数编号。\n每个系统调用都有对应的编号，用户空间在发起系统调用时，需要将编号传递给内核。\n内核通过这个编号找到相应的系统调用处理函数。\n例如，在某些 Linux x86-64 系统中：\n系统调用 系统调用号 read 0 write 1 open 2 close 3 getpid 39 注意：系统调用编号与具体 ABI、处理器架构有关，不能将某个架构的编号直接套用到其他架构。\n系统调用号的主要作用是建立用户请求与内核处理函数之间的映射关系。\n3.3 系统调用表（System Call Table） Linux 内核通过系统调用表将系统调用号映射到具体的处理函数。\n可以将它理解为一个函数索引表：\nsys_call_table[0] = sys_read; sys_call_table[1] = sys_write; sys_call_table[2] = sys_open; sys_call_table[3] = sys_close; 这只是帮助理解的示意代码，并不是现代 Linux 内核系统调用表的真实定义方式。\n当用户程序发起系统调用时，内核根据系统调用号查找对应的处理函数。\n例如：\n系统调用号 = 0 | v sys_call_table[0] | v sys_read() 这样，系统调用入口就不需要为每一个系统调用编写独立的入口代码，而是可以使用统一的分发机制。\n3.4 系统调用性能 系统调用涉及用户态和内核态之间的切换，因此相比普通函数调用存在额外开销。\n普通函数调用通常涉及：\n参数传递。 保存必要的寄存器。 跳转到函数入口。 执行函数。 返回调用者。 系统调用则额外涉及：\nCPU 特权级切换。 进入内核入口代码。 保存和恢复执行上下文。 系统调用号解析和分发。 返回用户空间。 不过，系统调用的开销不能简单理解为一次特权级切换。\n例如，read() 可能涉及文件系统查找、页缓存访问、磁盘 I/O 和进程阻塞，这些操作的开销可能远远大于系统调用入口本身。\n因此，性能优化时需要区分：\n系统调用入口和返回的固定开销。 系统调用实际执行的工作量。 系统调用过程中可能发生的阻塞和调度开销。 这也是为什么高性能网络程序会关注减少不必要的系统调用、批量处理 I/O，以及使用 epoll 等机制。\n四、系统调用处理程序 4.1 系统调用入口 系统调用的入口代码负责完成用户态到内核态的转换，并为后续执行做好准备。\n需要注意，系统调用入口并不是一个普通的 C 函数入口。\nCPU 需要通过专门的指令或架构提供的入口机制完成特权级转换。\n以 x86 架构为例，Linux 不同版本和不同架构使用过不同的系统调用入口机制。\n在较早的 x86 32 位 Linux 中，常见的是通过 int $0x80 触发软件中断。\n在现代 x86-64 Linux 中，通常使用 syscall 指令。\nRISC-V 则使用 ecall 指令进入异常处理流程。\n这些指令虽然不同，但本质上都是让处理器通过受控的机制进入更高特权级的内核代码。\n以 x86-64 为例，用户程序通常通过以下寄存器传递参数：\n寄存器 用途 RAX 系统调用号 RDI 第一个参数 RSI 第二个参数 RDX 第三个参数 R10 第四个参数 R8 第五个参数 R9 第六个参数 RAX 返回值 例如：\nread(fd, buf, count); 对应的系统调用参数可以理解为：\nRAX = __NR_read RDI = fd RSI = buf RDX = count 随后执行：\nsyscall CPU 进入内核，内核入口代码根据系统调用号执行相应处理。\n这里需要特别注意：普通 x86-64 System V 函数调用约定与 Linux x86-64 系统调用约定并不完全相同。\n例如，普通函数调用的第四个参数使用 RCX，而系统调用的第四个参数使用 R10。\n这是因为 syscall 指令本身会使用 RCX 和 R11 保存返回相关信息。\n4.2 系统调用号的检查与分发 进入内核之后，内核需要确定用户程序请求的系统调用是否合法。\n假设用户程序传入的系统调用号为：\nnr = 0; 内核会检查这个编号是否在有效范围内。\n如果编号合法，就根据系统调用表找到对应的处理函数。\n如果编号无效，则返回相应错误。\n这种设计有两个好处：\n用户空间只需要传递一个编号，内核就可以找到对应的操作。 内核可以统一管理系统调用入口，不需要为每个系统调用分别实现一套硬件入口机制。 系统调用入口还可能承担审计、跟踪、安全检查等工作。\n例如，Linux 提供了 seccomp 机制，可以限制进程允许使用的系统调用，从而缩小进程的攻击面。\n4.3 参数传递 系统调用除了需要系统调用号，通常还需要参数。\n例如：\nread(fd, buf, count); 它需要三个参数：\nfd：文件描述符。 buf：用户空间缓冲区地址。 count：希望读取的字节数。 系统调用参数通常通过寄存器传递。\n在 x86-32 架构中，历史上的系统调用约定使用多个寄存器传递参数；当参数较多时，也可能通过寄存器传递一个指向参数区域的指针。\n现代 x86-64 则使用前面介绍的六个参数寄存器。\n关键在于：参数传递只是把数据交给内核，并不意味着内核可以无条件信任这些数据。\n尤其是指针参数，它们可能指向用户空间中的任意地址，因此必须进行安全检查。\n五、系统调用的实现 5.1 编写系统调用时需要考虑什么？ Linux 系统调用不仅是一个内核函数，更是一个长期维护的用户空间 ABI。\n一旦系统调用被广泛使用，应用程序就会依赖它的行为。\n因此，设计系统调用接口时需要格外谨慎。\nRobert Love 在本章中强调，设计新的系统调用时应当注意以下问题。\n第一，系统调用应该有明确的职责。\n一个系统调用最好只承担一个清晰的功能。\n不应该设计一个系统调用，让它根据大量不同的标志位执行完全不同的操作。\n这样的设计会使接口越来越复杂，也会增加维护难度。\n第二，参数应该尽可能简单。\n参数越多，接口越难理解，也越难保持长期兼容。\n设计时应该认真考虑哪些参数是真正必要的。\n第三，考虑未来的扩展。\n系统调用一旦发布，就不能随意修改参数含义和返回值语义。\n因此，一些系统调用会提供 flags 参数，用于在未来增加新能力。\n例如：\nsome_syscall(arg1, arg2, flags); 如果未来需要增加一种功能，可以定义新的 flag，而不必改变原有接口。\n这里的 flags 应当用于扩展同一项功能，而不是将一个系统调用变成多个毫不相关功能的集合。\n第四，考虑可移植性。\n系统调用可能需要支持 32 位和 64 位架构。\n因此，不应该随意依赖某种架构的数据类型大小、内存布局或者字节序。\n第五，错误处理必须明确。\n系统调用需要定义清楚：\n成功时返回什么？ 失败时返回什么？ 哪些错误码可能出现？ 参数无效时如何处理？ 部分操作成功时如何处理？ 这些语义一旦被应用程序依赖，就需要长期保持兼容。\n5.2 一个简单的系统调用：getpid() 为了理解系统调用的实现，可以从 getpid() 入手。\n用户程序：\n#include #include int main(void) { pid_t pid = getpid(); printf(\"PID = %d\\n\", pid); return 0; } 这个函数用于获取当前进程的 PID。\n在内核中，它对应的实现逻辑非常简单：返回当前进程的进程标识符。\n在 Linux 内核中，可以看到类似这样的定义：\nSYSCALL_DEFINE0(getpid) { return task_tgid_vnr(current); } 这里需要理解三个关键概念。\n1. SYSCALL_DEFINE0\n这是 Linux 内核提供的系统调用定义宏。\n数字 0 表示该系统调用不需要参数。\n对于具有参数的系统调用，还可以使用：\nSYSCALL_DEFINE1(...) SYSCALL_DEFINE2(...) SYSCALL_DEFINE3(...) 依此类推。\n2. current\ncurrent 是 Linux 内核中用于获取当前任务（task）的重要接口。\n在系统调用执行期间，内核处于当前进程的执行上下文中，因此可以通过 current 获取发起系统调用的任务。\n它与第三章讨论的进程管理机制紧密相关。\n3. task_tgid_vnr(current)\n它用于获取当前任务对应的线程组 ID 在当前 PID 命名空间中的可见值。\n对于普通单线程进程，这通常就是我们熟悉的进程 PID。\n这个例子虽然简单，但很好地展示了系统调用的基本结构：\n用户程序调用 getpid() | v libc 系统调用封装 | v 内核系统调用入口 | v sys_getpid() | v 读取当前任务信息 | v 返回 PID 5.3 参数验证：为什么不能直接使用用户指针？ 这是本章非常重要的内容，也是理解内核安全性的关键。\n考虑下面这个系统调用：\nread(fd, buf, count); 其中 buf 是用户空间传入的指针。\n假设内核直接执行：\nmemcpy(kernel_buf, buf, count); 这可能产生严重问题。\n因为用户程序可以传入：\n一个无效地址。 一个没有映射的地址。 一个没有读取权限的地址。 一个指向内核空间的地址。 一个在复制过程中被其他线程修改映射关系的地址。 如果内核盲目访问这些地址，就可能发生内核缺页异常、非法访问，甚至导致安全漏洞。\n因此，内核不能将用户空间提供的指针当作可信的内核指针使用。\nLinux 提供了一系列专门的用户空间数据访问接口。\n1. copy_from_user() 当内核需要读取用户空间的数据时，使用：\ncopy_from_user() 函数原型：\nunsigned long copy_from_user( void *to, const void __user *from, unsigned long n ); 参数含义：\nto：内核空间的目标地址。 from：用户空间的源地址。 n：需要复制的字节数。 例如：\nchar kernel_buf[128]; if (copy_from_user(kernel_buf, user_buf, sizeof(kernel_buf))) { return -EFAULT; } 注意，copy_from_user() 的返回值不是传统意义上的 0 成功、负数失败。\n它返回的是没有成功复制的字节数：\n返回 0：全部复制成功。 返回非 0：存在未成功复制的字节。 因此，不能简单地使用：\nif (copy_from_user(... ) \u003c 0) 来判断失败。\n2. copy_to_user() 当内核需要向用户空间写入数据时，使用：\ncopy_to_user() 函数原型：\nunsigned long copy_to_user( void __user *to, const void *from, unsigned long n ); 例如：\nchar kernel_buf[] = \"Hello Linux\"; if (copy_to_user(user_buf, kernel_buf, sizeof(kernel_buf))) { return -EFAULT; } 这里的数据流向是：\n用户空间 内核空间 copy_from_user: user_buf -----------\u003e kernel_buf copy_to_user: user_buf \u003c----------- kernel_buf copy_from_user() 和 copy_to_user() 不只是简单的内存复制函数。\n它们还涉及用户地址访问检查以及对访问异常的处理。\n需要注意，使用这些函数并不意味着可以完全忽略并发问题。例如，用户线程仍可能在复制前后修改缓冲区内容。因此，对于需要保持数据一致性的复杂接口，还需要额外设计同步和数据校验机制。\n3. __user 的作用 在内核代码中，经常可以看到：\nconst char __user *filename; 这里的 __user 是一个用于标记用户空间指针的注解。\n它本身不是一种特殊的 C 指针类型，也不会自动完成地址检查。\n它的主要作用是帮助 Sparse 等静态分析工具识别用户空间指针，提醒开发者不能直接将其当作普通内核指针使用。\n因此：\nconst char __user *user_ptr; 意味着这个指针来自用户空间，内核在访问它时必须使用适当的用户空间访问接口。\n5.4 以 reboot() 为例理解复杂系统调用 getpid() 的功能很简单，但实际系统调用往往需要处理更加复杂的参数和权限问题。\n例如，reboot() 系统调用允许用户请求系统重启、关机等操作。\n这种操作显然不能允许任何普通进程随意执行。\n因此，内核需要检查调用者是否具备相应权限。\nLinux 通过 capability 机制管理细粒度权限。\n例如，执行系统重启操作通常需要 CAP_SYS_BOOT 能力。\n同时，reboot() 还需要处理不同的命令参数，并针对不同命令执行不同的操作。\n这个例子说明，系统调用的实现并不是简单地执行一个函数，而是需要考虑：\n参数是否合法。 调用者是否具有相应权限。 用户指针是否可以安全访问。 操作失败时应该返回什么错误。 执行过程中是否可能发生阻塞或进程终止。 六、系统调用上下文（System Call Context） 这是本章另一个非常重要的知识点。\n系统调用不仅决定内核执行什么操作，也决定了内核当前处于什么执行上下文。\n6.1 系统调用运行在进程上下文中 当用户进程发起系统调用时，内核代表这个进程执行相应的内核代码。\n因此，系统调用运行在进程上下文（Process Context）中。\n这意味着：\n当前任务可以通过 current 获取。 系统调用能够访问当前进程相关的数据。 内核可以使用大部分内核功能。 系统调用执行过程中可以发生睡眠。 系统调用执行过程中可以主动调用调度器。 例如：\nread(fd, buf, count); 如果文件数据还没有准备好，内核可能需要等待 I/O 完成。\n此时，当前进程可以进入睡眠状态，调度器选择其他进程执行。\n当数据准备好后，内核唤醒原来的进程，它可以继续执行系统调用。\n整个过程可以理解为：\n用户进程 A | | read() v 进入内核 | v 发现数据尚未准备好 | v 进程 A 睡眠 | v 调度器选择进程 B | v 进程 B 执行 | v I/O 完成 | v 唤醒进程 A | v 进程 A 继续执行 | v 返回用户空间 这里发生了进程调度，但需要注意：\n进程进入睡眠不意味着系统调用已经结束。\n它只是暂时停止执行，等待某个条件满足。\n6.2 系统调用可以睡眠，但中断处理程序不能随意睡眠 理解这一点需要联系后续第七章的中断处理机制。\n系统调用运行在进程上下文中，因此可以在满足条件时主动睡眠。\n而硬件中断处理程序运行在中断上下文（Interrupt Context）中。\n中断处理程序不是由某个进程主动调用的普通内核代码，它可能在任意进程执行期间被硬件打断后执行。\n因此，中断上下文具有更严格的执行限制。\n例如：\n不能执行可能睡眠的操作。 不能随意调用可能阻塞的函数。 必须尽可能快速地完成必要工作。 可以通过下面的表格理解二者的区别：\n特征 系统调用上下文 中断上下文 执行来源 用户进程请求 硬件中断 是否有当前任务 有 可能借用被打断任务的 current，但不代表由它发起 是否可以睡眠 可以，满足条件时 不可以 是否可以调度 可以 不能主动睡眠并等待调度 执行时间要求 取决于具体操作 应尽可能短 需要注意，表格中的“系统调用可以睡眠”并不意味着所有系统调用都可以无条件睡眠。例如，持有自旋锁、关闭抢占或者处于其他原子上下文时，仍然不能执行可能睡眠的操作。\n6.3 系统调用与内核抢占 Linux 内核支持抢占式执行机制。\n在允许内核抢占的情况下，即使当前正在执行内核代码，也可能因为更高优先级的任务需要运行而发生调度。\n系统调用处于进程上下文，因此通常能够参与内核抢占机制。\n但是否可以被抢占，还受到当前抢占状态、锁状态以及内核配置等因素影响。\n例如：\nspin_lock(\u0026lock); /* 临界区 */ spin_unlock(\u0026lock); 持有普通自旋锁期间，内核会阻止当前 CPU 上发生不允许的抢占或睡眠行为。\n因此，编写系统调用时必须注意锁的使用方式。\n一个特别重要的原则是：\n不能在持有自旋锁时调用可能睡眠的函数。\n否则可能引发内核警告、死锁或其他严重问题。\n七、将系统调用绑定到内核 前面介绍了系统调用的实现逻辑，那么一个新的系统调用如何真正成为 Linux 内核的一部分？\n这里需要区分两个阶段：\n编写系统调用的实现函数。 将实现函数注册到内核的系统调用机制中。 只有完成这两个阶段，用户空间才能通过系统调用接口使用它。\n7.1 传统 Linux 2.6 内核中的实现方式 本书主要讨论 Linux 2.6 内核，因此书中介绍的系统调用注册方式具有明显的历史版本特征。\n传统实现通常涉及以下几个步骤。\n第一步：实现系统调用函数。\n例如：\nasmlinkage long sys_foo(void) { return 0; } 其中：\nasmlinkage 是与体系结构调用约定相关的修饰符。 long 用于表示系统调用的返回值。 sys_foo() 是系统调用处理函数。 需要注意，asmlinkage 的具体含义与当时的架构和编译约定有关，不应该将其理解为所有现代 Linux 架构都必须使用的统一规则。\n第二步：将系统调用加入系统调用表。\n在对应体系结构的系统调用表中添加一个条目，将系统调用号映射到 sys_foo()。\n例如，传统 x86 实现中会涉及体系结构相关的系统调用表。\n第三步：分配系统调用号。\n每个系统调用都需要一个唯一的系统调用编号。\n用户空间需要知道这个编号，才能发起对应请求。\n第四步：编译系统调用实现。\n确保实现代码被编译进内核，而不是仅仅编译成一个普通内核模块。\n7.2 现代 Linux 内核中的实现方式 现代 Linux 内核已经对系统调用定义、入口和注册方式进行了大量改进。\n例如，现代内核通常使用：\nSYSCALL_DEFINE0(foo) { return 0; } 对于有参数的系统调用：\nSYSCALL_DEFINE2(foo, int, value, char __user *, buf) { return 0; } 这些宏不仅仅是简化函数定义，还会配合内核的系统调用包装机制生成相应代码。\n在现代 Linux 中，新增系统调用通常还需要考虑：\n在 include/linux/syscalls.h 中添加声明。 更新体系结构对应的系统调用表。 在适用的情况下更新通用系统调用表。 提供必要的配置选项和兼容处理。 添加系统调用的自测代码和文档。 例如，较新的内核版本对 RISC-V 等架构采用了 scripts/syscall.tbl 这样的通用系统调用表机制。\n而 x86-64 则有自己的系统调用表文件。\n因此，不要直接照搬 Linux 2.6 的系统调用注册方法到现代内核中。\n具体实现应该以目标内核版本的源码和官方开发文档为准。\n八、用户空间如何使用新的系统调用？ 系统调用实现并注册之后，还需要让用户空间程序能够使用它。\n在本书介绍的传统方式中，可以通过定义系统调用号和使用系统调用封装宏实现。\n例如：\n#define __NR_foo 283 /* 通过系统调用封装机制调用 foo() */ 用户程序通过系统调用编号和参数，触发相应的系统调用入口。\n现代 Linux 用户空间通常可以使用 libc 提供的接口，也可以通过 syscall() 函数直接调用：\n#define _GNU_SOURCE #include #include int main(void) { long ret = syscall(SYS_getpid); return 0; } syscall() 是 libc 提供的通用系统调用封装接口。\n它会根据当前体系结构的系统调用约定，将系统调用号和参数传递给内核。\n但是，直接使用 syscall() 并不意味着可以随意调用任何系统调用。调用者仍然需要知道目标系统调用的编号、参数类型、参数顺序和返回值语义。\n另外，直接使用系统调用编号会降低程序的可移植性。\n九、为什么不应该轻易增加系统调用？ 既然系统调用能够为用户空间提供直接访问内核功能的接口，那么是否应该尽可能多地增加系统调用？\n答案是否定的。\n系统调用是内核与用户空间之间的重要 ABI，一旦发布，就需要长期维护兼容性。\n9.1 系统调用的优点 接口直接，使用方便。 可以提供高效的内核服务访问方式。 能够明确地定义用户空间与内核空间之间的交互协议。 适合提供需要内核特权或内核资源管理能力的功能。 9.2 系统调用的缺点 第一，ABI 需要长期维护。\n一旦应用程序开始依赖某个系统调用，内核就不能随意改变它的参数、返回值和行为。\n否则可能破坏现有用户程序。\n第二，需要考虑不同架构。\n系统调用不仅涉及内核函数，还涉及体系结构入口和系统调用表。\n一个新系统调用可能需要在多个架构中分别完成注册和兼容工作。\n第三，开发与维护成本较高。\n新系统调用需要经过接口设计、代码实现、测试、审查和长期维护。\n第四，不适合简单的信息交换。\n如果只是希望用户空间读取一些内核信息，专门增加系统调用可能过于复杂。\n9.3 系统调用的替代方案 Linux 提供了多种用户空间与内核空间交互机制。\n机制 主要用途 系统调用 提供正式的内核服务接口 设备文件 通过文件操作访问设备 ioctl 对设备或内核对象执行控制操作 procfs 暴露进程及内核相关信息 sysfs 暴露设备和内核对象模型 netlink 用户空间与内核之间进行结构化消息通信 mmap 将内核管理的内存映射到用户空间 例如，如果需要向用户空间暴露设备状态，可以考虑：\n通过 sysfs 提供简单属性。 通过 procfs 暴露适合 procfs 的信息。 通过设备文件的 read()、write() 接口交换数据。 通过 ioctl() 提供设备控制功能。 如果需要复杂的双向消息通信，可以考虑 netlink。\n因此，在设计新的内核功能时，应该先问自己：\n这个需求是否真的需要一个新的系统调用？\n如果现有机制已经能够清晰、安全地满足需求，就没有必要增加新的系统调用。\n十、本章总结 本章围绕 Linux 系统调用展开，解释了用户空间如何通过受控入口请求内核服务，以及内核如何处理这些请求。\n需要掌握的核心知识点如下。\n10.1 核心知识点 1. 系统调用是用户空间访问内核服务的正式接口。\n它为用户程序提供受控的内核功能访问机制，保证系统资源能够被统一管理。\n2. API 不等于系统调用。\n应用程序通常通过 libc 提供的 API 使用系统调用，libc 负责封装底层调用约定和错误处理。\n3. 系统调用需要经过 CPU 提供的受控入口。\n不同架构使用不同的系统调用指令，例如 x86-64 的 syscall 和 RISC-V 的 ecall。\n4. 系统调用号用于定位具体的系统调用处理函数。\n内核通过系统调用表等分发机制将系统调用号映射到具体实现。\n5. 不能直接信任用户空间传入的指针。\n内核必须使用 copy_from_user()、copy_to_user() 等接口安全地访问用户空间数据。\n6. 系统调用运行在进程上下文中。\n因此，满足相应条件时可以睡眠、阻塞和参与进程调度。\n7. 系统调用是需要长期维护的 ABI。\n设计新的系统调用时必须考虑接口稳定性、兼容性、可扩展性和跨架构支持。\n10.2 与前后章节的联系 本章的知识点与前面以及后续章节存在紧密联系：\n第三章 Process Management：理解 current、进程描述符和进程上下文。 第四章 Process Scheduling：理解系统调用阻塞后如何触发进程调度。 第六章 Kernel Data Structures：理解内核如何使用各种数据结构管理系统资源。 第七章 Interrupts and Interrupt Handlers：理解系统调用上下文与中断上下文的区别。 第九、十章 Kernel Synchronization：理解系统调用执行过程中如何保护共享数据。 从整个操作系统的角度看，系统调用是连接应用程序与内核各个子系统的关键入口。\n当我们调用 read() 时，背后可能涉及系统调用入口、进程管理、VFS、文件系统、页缓存、块设备层和设备驱动。\n因此，理解系统调用不仅是理解一个接口，更是理解 Linux 内核各个子系统如何协同工作的起点。\n十一、实践与思考 仅仅阅读系统调用的实现还不够，建议结合 Linux 源码和调试工具进行验证。\n11.1 使用 strace 观察系统调用 编写一个简单程序：\n#include #include int main(void) { int fd = open(\"test.txt\", O_RDONLY); if (fd \u003c 0) return 1; char buf[64]; read(fd, buf, sizeof(buf)); close(fd); return 0; } 使用：\nstrace ./test 观察程序执行过程中发生了哪些系统调用。\n也可以只跟踪文件相关的系统调用：\nstrace -e trace=openat,read,close ./test 注意：在现代 Linux 中，glibc 的 open() 通常会通过 openat() 系统调用实现，因此观察到 openat() 并不意味着程序没有调用 open()。\n11.2 查看系统调用编号 在 Linux x86-64 环境中，可以查看：\ncat /usr/include/asm/unistd_64.h 也可以搜索：\ngrep -E '__NR_(read|write|getpid)' \\ /usr/include/asm/unistd_64.h 需要注意，用户空间头文件可能来自系统安装的内核 UAPI 头文件，和当前运行内核的源码版本不一定完全一致。\n11.3 阅读内核源码 建议重点阅读以下源码位置：\n文件或目录 关注内容 kernel/sys.c 一些通用系统调用实现 kernel/ 系统调用及相关内核逻辑 include/linux/syscalls.h 系统调用声明 include/linux/uaccess.h 用户空间数据访问接口 arch/x86/entry/ x86 系统调用入口 arch/x86/entry/syscalls/ x86 系统调用表 scripts/syscall.tbl 使用通用系统调用表的架构 这些路径会随着 Linux 内核版本变化，阅读时应以实际源码为准。\n11.4 推荐实践：跟踪 read() 系统调用 建议选择一个简单的 read() 调用，从用户空间一直追踪到内核空间。\n重点回答以下问题：\n用户程序调用的 read() 是哪个库中的函数？ libc 如何将参数传递给内核？ CPU 通过什么指令进入内核？ 内核如何识别 read 系统调用？ 系统调用如何进入具体的内核实现？ 内核如何访问用户空间缓冲区？ 如果数据尚未准备好，当前进程会发生什么？ 内核如何将结果返回给用户程序？ 如果能够完整回答这八个问题，就基本掌握了本章的核心思想。\n本章最重要的收获：系统调用并不是简单地让用户程序调用一个内核函数，而是建立了一套安全、稳定、可维护的用户空间与内核空间交互机制。\n",
+  "wordCount" : "1422",
+  "inLanguage": "en",
+  "datePublished": "2026-11-17T21:32:53+08:00",
+  "dateModified": "2026-11-17T21:32:53+08:00",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "http://localhost:1313/posts/lkd05/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "Minghan的博客",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "http://localhost:1313/favicon.ico"
+    }
+  }
+}
+</script>
+</head>
+<body id="top">
+    <header class="header">
+    <nav class="header-nav">
+        <div class="logo">
+            <a href="http://localhost:1313/" accesskey="h" title="Minghan的博客 (Alt + H)">Minghan的博客</a>
+            <div class="logo-switches">
+                <button id="theme-toggle" class="theme-toggle" accesskey="t" title="(Alt + T)" aria-label="Toggle theme">
+                    <svg class="moon" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                    <svg class="sun" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="5"></circle>
+                        <line x1="12" y1="1" x2="12" y2="3"></line>
+                        <line x1="12" y1="21" x2="12" y2="23"></line>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                        <line x1="1" y1="12" x2="3" y2="12"></line>
+                        <line x1="21" y1="12" x2="23" y2="12"></line>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <ul id="menu" class="menu">
+            <li>
+                <a href="http://localhost:1313/posts/" title="文章">
+                    <span>文章</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/archives/" title="归档">
+                    <span>归档</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/categories/" title="分类">
+                    <span>分类</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/tags/" title="标签">
+                    <span>标签</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/moments/" title="随记">
+                    <span>随记</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/photos/" title="照片墙">
+                    <span>照片墙</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/books/" title="阅读">
+                    <span>阅读</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/about/" title="关于">
+                    <span>关于</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+</header>
+<main class="main">
+
+<article class="post-single">
+  <header class="post-header">
+    <nav class="breadcrumbs" role="navigation" aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+                <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <a href="/posts/">Posts</a>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+        <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+</nav>
+    <h1 class="post-title entry-hint-parent">
+      LKD阅读笔记-第五章-系统调用
+    </h1>
+    <div class="post-meta">
+
+<span title='2026-11-17 21:32:53 +0800 CST'>November 17, 2026</span>&nbsp;·&nbsp;<span>7 min</span>&nbsp;·&nbsp;<span>1422 words</span>
+
+</div>
+  </header> <details class="toc"  open>
+    <summary accesskey="c" title="(Alt + C)">
+        <span class="title">Table of Contents</span>
+    </summary>
+
+    <div class="inner"><ul>
+            <li>
+                <a href="#%e4%b8%80%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%94%a8%e6%88%b7%e7%a9%ba%e9%97%b4%e4%b8%8e%e5%86%85%e6%a0%b8%e7%a9%ba%e9%97%b4%e7%9a%84%e6%a1%a5%e6%a2%81" aria-label="一、系统调用：用户空间与内核空间的桥梁">一、系统调用：用户空间与内核空间的桥梁</a><ul>
+                    
+            <li>
+                <a href="#11-%e4%b8%ba%e4%bb%80%e4%b9%88%e9%9c%80%e8%a6%81%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="1.1 为什么需要系统调用？">1.1 为什么需要系统调用？</a></li>
+            <li>
+                <a href="#12-%e7%94%a8%e6%88%b7%e7%a9%ba%e9%97%b4%e4%b8%8e%e5%86%85%e6%a0%b8%e7%a9%ba%e9%97%b4" aria-label="1.2 用户空间与内核空间">1.2 用户空间与内核空间</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%ba%8capiposix-%e4%b8%8e-c-%e6%a0%87%e5%87%86%e5%ba%93" aria-label="二、API、POSIX 与 C 标准库">二、API、POSIX 与 C 标准库</a><ul>
+                    
+            <li>
+                <a href="#21-api-%e4%b8%8d%e7%ad%89%e4%ba%8e%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="2.1 API 不等于系统调用">2.1 API 不等于系统调用</a></li>
+            <li>
+                <a href="#22-%e4%b8%ba%e4%bb%80%e4%b9%88%e9%9c%80%e8%a6%81-c-%e6%a0%87%e5%87%86%e5%ba%93" aria-label="2.2 为什么需要 C 标准库？">2.2 为什么需要 C 标准库？</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%89%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e5%b7%a5%e4%bd%9c%e5%8e%9f%e7%90%86" aria-label="三、系统调用的工作原理">三、系统调用的工作原理</a><ul>
+                    
+            <li>
+                <a href="#31-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e5%9f%ba%e6%9c%ac%e6%89%a7%e8%a1%8c%e6%b5%81%e7%a8%8b" aria-label="3.1 系统调用的基本执行流程">3.1 系统调用的基本执行流程</a></li>
+            <li>
+                <a href="#32-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%8f%b7system-call-number" aria-label="3.2 系统调用号（System Call Number）">3.2 系统调用号（System Call Number）</a></li>
+            <li>
+                <a href="#33-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e8%a1%a8system-call-table" aria-label="3.3 系统调用表（System Call Table）">3.3 系统调用表（System Call Table）</a></li>
+            <li>
+                <a href="#34-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e6%80%a7%e8%83%bd" aria-label="3.4 系统调用性能">3.4 系统调用性能</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%9b%9b%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%a4%84%e7%90%86%e7%a8%8b%e5%ba%8f" aria-label="四、系统调用处理程序">四、系统调用处理程序</a><ul>
+                    
+            <li>
+                <a href="#41-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%85%a5%e5%8f%a3" aria-label="4.1 系统调用入口">4.1 系统调用入口</a></li>
+            <li>
+                <a href="#42-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%8f%b7%e7%9a%84%e6%a3%80%e6%9f%a5%e4%b8%8e%e5%88%86%e5%8f%91" aria-label="4.2 系统调用号的检查与分发">4.2 系统调用号的检查与分发</a></li>
+            <li>
+                <a href="#43-%e5%8f%82%e6%95%b0%e4%bc%a0%e9%80%92" aria-label="4.3 参数传递">4.3 参数传递</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%ba%94%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e5%ae%9e%e7%8e%b0" aria-label="五、系统调用的实现">五、系统调用的实现</a><ul>
+                    
+            <li>
+                <a href="#51-%e7%bc%96%e5%86%99%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e6%97%b6%e9%9c%80%e8%a6%81%e8%80%83%e8%99%91%e4%bb%80%e4%b9%88" aria-label="5.1 编写系统调用时需要考虑什么？">5.1 编写系统调用时需要考虑什么？</a></li>
+            <li>
+                <a href="#52-%e4%b8%80%e4%b8%aa%e7%ae%80%e5%8d%95%e7%9a%84%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8getpid" aria-label="5.2 一个简单的系统调用：getpid()">5.2 一个简单的系统调用：getpid()</a></li>
+            <li>
+                <a href="#53-%e5%8f%82%e6%95%b0%e9%aa%8c%e8%af%81%e4%b8%ba%e4%bb%80%e4%b9%88%e4%b8%8d%e8%83%bd%e7%9b%b4%e6%8e%a5%e4%bd%bf%e7%94%a8%e7%94%a8%e6%88%b7%e6%8c%87%e9%92%88" aria-label="5.3 参数验证：为什么不能直接使用用户指针？">5.3 参数验证：为什么不能直接使用用户指针？</a><ul>
+                    
+            <li>
+                <a href="#1-copy_from_user" aria-label="1. copy_from_user()">1. copy_from_user()</a></li>
+            <li>
+                <a href="#2-copy_to_user" aria-label="2. copy_to_user()">2. copy_to_user()</a></li>
+            <li>
+                <a href="#3-__user-%e7%9a%84%e4%bd%9c%e7%94%a8" aria-label="3. __user 的作用">3. __user 的作用</a></li></ul>
+            </li>
+            <li>
+                <a href="#54-%e4%bb%a5-reboot-%e4%b8%ba%e4%be%8b%e7%90%86%e8%a7%a3%e5%a4%8d%e6%9d%82%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="5.4 以 reboot() 为例理解复杂系统调用">5.4 以 reboot() 为例理解复杂系统调用</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%85%ad%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e4%b8%8a%e4%b8%8b%e6%96%87system-call-context" aria-label="六、系统调用上下文（System Call Context）">六、系统调用上下文（System Call Context）</a><ul>
+                    
+            <li>
+                <a href="#61-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e8%bf%90%e8%a1%8c%e5%9c%a8%e8%bf%9b%e7%a8%8b%e4%b8%8a%e4%b8%8b%e6%96%87%e4%b8%ad" aria-label="6.1 系统调用运行在进程上下文中">6.1 系统调用运行在进程上下文中</a></li>
+            <li>
+                <a href="#62-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%8f%af%e4%bb%a5%e7%9d%a1%e7%9c%a0%e4%bd%86%e4%b8%ad%e6%96%ad%e5%a4%84%e7%90%86%e7%a8%8b%e5%ba%8f%e4%b8%8d%e8%83%bd%e9%9a%8f%e6%84%8f%e7%9d%a1%e7%9c%a0" aria-label="6.2 系统调用可以睡眠，但中断处理程序不能随意睡眠">6.2 系统调用可以睡眠，但中断处理程序不能随意睡眠</a></li>
+            <li>
+                <a href="#63-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e4%b8%8e%e5%86%85%e6%a0%b8%e6%8a%a2%e5%8d%a0" aria-label="6.3 系统调用与内核抢占">6.3 系统调用与内核抢占</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%83%e5%b0%86%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%bb%91%e5%ae%9a%e5%88%b0%e5%86%85%e6%a0%b8" aria-label="七、将系统调用绑定到内核">七、将系统调用绑定到内核</a><ul>
+                    
+            <li>
+                <a href="#71-%e4%bc%a0%e7%bb%9f-linux-26-%e5%86%85%e6%a0%b8%e4%b8%ad%e7%9a%84%e5%ae%9e%e7%8e%b0%e6%96%b9%e5%bc%8f" aria-label="7.1 传统 Linux 2.6 内核中的实现方式">7.1 传统 Linux 2.6 内核中的实现方式</a></li>
+            <li>
+                <a href="#72-%e7%8e%b0%e4%bb%a3-linux-%e5%86%85%e6%a0%b8%e4%b8%ad%e7%9a%84%e5%ae%9e%e7%8e%b0%e6%96%b9%e5%bc%8f" aria-label="7.2 现代 Linux 内核中的实现方式">7.2 现代 Linux 内核中的实现方式</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%85%ab%e7%94%a8%e6%88%b7%e7%a9%ba%e9%97%b4%e5%a6%82%e4%bd%95%e4%bd%bf%e7%94%a8%e6%96%b0%e7%9a%84%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="八、用户空间如何使用新的系统调用？">八、用户空间如何使用新的系统调用？</a></li>
+            <li>
+                <a href="#%e4%b9%9d%e4%b8%ba%e4%bb%80%e4%b9%88%e4%b8%8d%e5%ba%94%e8%af%a5%e8%bd%bb%e6%98%93%e5%a2%9e%e5%8a%a0%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="九、为什么不应该轻易增加系统调用？">九、为什么不应该轻易增加系统调用？</a><ul>
+                    
+            <li>
+                <a href="#91-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e4%bc%98%e7%82%b9" aria-label="9.1 系统调用的优点">9.1 系统调用的优点</a></li>
+            <li>
+                <a href="#92-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e7%bc%ba%e7%82%b9" aria-label="9.2 系统调用的缺点">9.2 系统调用的缺点</a></li>
+            <li>
+                <a href="#93-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%9a%84%e6%9b%bf%e4%bb%a3%e6%96%b9%e6%a1%88" aria-label="9.3 系统调用的替代方案">9.3 系统调用的替代方案</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%8d%81%e6%9c%ac%e7%ab%a0%e6%80%bb%e7%bb%93" aria-label="十、本章总结">十、本章总结</a><ul>
+                    
+            <li>
+                <a href="#101-%e6%a0%b8%e5%bf%83%e7%9f%a5%e8%af%86%e7%82%b9" aria-label="10.1 核心知识点">10.1 核心知识点</a></li>
+            <li>
+                <a href="#102-%e4%b8%8e%e5%89%8d%e5%90%8e%e7%ab%a0%e8%8a%82%e7%9a%84%e8%81%94%e7%b3%bb" aria-label="10.2 与前后章节的联系">10.2 与前后章节的联系</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%8d%81%e4%b8%80%e5%ae%9e%e8%b7%b5%e4%b8%8e%e6%80%9d%e8%80%83" aria-label="十一、实践与思考">十一、实践与思考</a><ul>
+                    
+            <li>
+                <a href="#111-%e4%bd%bf%e7%94%a8-strace-%e8%a7%82%e5%af%9f%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="11.1 使用 strace 观察系统调用">11.1 使用 strace 观察系统调用</a></li>
+            <li>
+                <a href="#112-%e6%9f%a5%e7%9c%8b%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e7%bc%96%e5%8f%b7" aria-label="11.2 查看系统调用编号">11.2 查看系统调用编号</a></li>
+            <li>
+                <a href="#113-%e9%98%85%e8%af%bb%e5%86%85%e6%a0%b8%e6%ba%90%e7%a0%81" aria-label="11.3 阅读内核源码">11.3 阅读内核源码</a></li>
+            <li>
+                <a href="#114-%e6%8e%a8%e8%8d%90%e5%ae%9e%e8%b7%b5%e8%b7%9f%e8%b8%aa-read-%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8" aria-label="11.4 推荐实践：跟踪 read() 系统调用">11.4 推荐实践：跟踪 read() 系统调用</a>
+            </li>
+        </ul>
+        </li>
+        </ul>
+    </div>
+</details>
+
+  <div class="post-content md-content"><h2 id="一系统调用用户空间与内核空间的桥梁">一、系统调用：用户空间与内核空间的桥梁<a hidden class="anchor" aria-hidden="true" href="#一系统调用用户空间与内核空间的桥梁">#</a></h2>
+<h3 id="11-为什么需要系统调用">1.1 为什么需要系统调用？<a hidden class="anchor" aria-hidden="true" href="#11-为什么需要系统调用">#</a></h3>
+<p>在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。</p>
+<p>这种划分并不是简单的软件组织方式，而是一种重要的安全机制。</p>
+<p>用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：</p>
+<ul>
+<li>读取磁盘文件，需要操作系统提供文件系统和块设备支持。</li>
+<li>创建进程，需要操作系统分配资源并建立进程控制结构。</li>
+<li>申请内存，需要操作系统管理虚拟地址空间和物理内存。</li>
+<li>访问网络，需要操作系统提供网络协议栈和网卡驱动。</li>
+</ul>
+<p>如果允许用户程序直接执行这些操作，将会带来严重的问题：</p>
+<ol>
+<li><strong>安全性问题</strong>：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。</li>
+<li><strong>资源管理问题</strong>：多个程序可能同时操作同一设备，导致资源冲突。</li>
+<li><strong>系统稳定性问题</strong>：用户程序中的错误可能直接破坏整个系统。</li>
+<li><strong>抽象与兼容性问题</strong>：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。</li>
+</ol>
+<p>因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。</p>
+<p>这就是系统调用（System Call）。</p>
+<p>系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;fcntl.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;unistd.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kt">int</span> <span class="nf">main</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">int</span> <span class="n">fd</span> <span class="o">=</span> <span class="nf">open</span><span class="p">(</span><span class="s">&#34;hello.txt&#34;</span><span class="p">,</span> <span class="n">O_RDONLY</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">if</span> <span class="p">(</span><span class="n">fd</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">        <span class="k">return</span> <span class="mi">1</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="kt">char</span> <span class="n">buf</span><span class="p">[</span><span class="mi">128</span><span class="p">];</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">ssize_t</span> <span class="n">n</span> <span class="o">=</span> <span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">buf</span><span class="p">));</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="nf">close</span><span class="p">(</span><span class="n">fd</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这里的 <code>open()</code>、<code>read()</code> 和 <code>close()</code> 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。</p>
+<p>需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。</p>
+<h3 id="12-用户空间与内核空间">1.2 用户空间与内核空间<a hidden class="anchor" aria-hidden="true" href="#12-用户空间与内核空间">#</a></h3>
+<p>现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。</p>
+<p>以 x86 架构为例，通常涉及：</p>
+<ul>
+<li>Ring 0：最高特权级，Linux 内核运行在这一层。</li>
+<li>Ring 3：较低特权级，普通用户程序运行在这一层。</li>
+</ul>
+<p>用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。</p>
+<p>当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。</p>
+<p>需要区分两个概念：</p>
+<ul>
+<li><strong>特权级切换（Privilege Level Transition）</strong>：CPU 从用户态进入内核态，或者反向返回。</li>
+<li><strong>进程上下文切换（Context Switch）</strong>：CPU 从一个进程切换到另一个进程。</li>
+</ul>
+<p>二者不是一回事。</p>
+<p>执行系统调用通常需要发生用户态到内核态的切换，但不意味着一定会发生进程切换。</p>
+<p>例如，一个简单的 <code>getpid()</code> 系统调用只需要内核返回当前进程的 PID，通常不需要调度其他进程运行。</p>
+<p>而 <code>read()</code> 如果需要等待磁盘数据，则可能使当前进程进入睡眠状态，调度器随后可能选择其他进程运行。</p>
+<p>因此，系统调用既是用户空间与内核空间之间的接口，也是内核执行进程相关操作的重要入口。</p>
+<h2 id="二apiposix-与-c-标准库">二、API、POSIX 与 C 标准库<a hidden class="anchor" aria-hidden="true" href="#二apiposix-与-c-标准库">#</a></h2>
+<h3 id="21-api-不等于系统调用">2.1 API 不等于系统调用<a hidden class="anchor" aria-hidden="true" href="#21-api-不等于系统调用">#</a></h3>
+<p>在应用程序开发中，我们通常直接使用 C 标准库或 POSIX API 提供的接口。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;unistd.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kt">ssize_t</span> <span class="n">n</span> <span class="o">=</span> <span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">buf</span><span class="p">));</span>
+</span></span></code></pre></div><p>这里调用的 <code>read()</code> 是一个用户空间函数接口。</p>
+<p>它与内核中的实际系统调用入口并不是同一个概念。</p>
+<p>理解这一区别非常重要：</p>
+<ul>
+<li><strong>API（Application Programming Interface）</strong>：应用程序使用的软件接口。</li>
+<li><strong>POSIX</strong>：定义操作系统接口和行为的一系列标准。</li>
+<li><strong>C 标准库（libc）</strong>：提供 C 语言运行环境和大量用户空间接口。</li>
+<li><strong>System Call</strong>：操作系统内核提供的服务入口。</li>
+</ul>
+<p>它们之间的关系可以理解为：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">应用程序
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    | 调用 read()
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">POSIX / libc API
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    | 系统调用封装
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">系统调用入口
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    | 参数解析、权限检查
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">内核系统调用实现
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">VFS / 文件系统 / 设备驱动
+</span></span></code></pre></div><p>需要注意，POSIX API 与 Linux 系统调用并不是严格的一一对应关系。</p>
+<p>例如：</p>
+<ul>
+<li>某些库函数可能完全在用户空间实现，不需要进入内核。</li>
+<li>某些 API 可能由多个系统调用组合实现。</li>
+<li>某些 Linux 系统调用可能没有完全对应的 POSIX 标准接口。</li>
+</ul>
+<h3 id="22-为什么需要-c-标准库">2.2 为什么需要 C 标准库？<a hidden class="anchor" aria-hidden="true" href="#22-为什么需要-c-标准库">#</a></h3>
+<p>理论上，用户程序可以直接执行系统调用指令，而不经过 libc。</p>
+<p>但是，这会让应用程序承担很多底层工作：</p>
+<ul>
+<li>确定系统调用编号。</li>
+<li>按照特定架构的调用约定传递参数。</li>
+<li>执行系统调用指令。</li>
+<li>处理内核返回值。</li>
+<li>将内核错误码转换成应用程序熟悉的错误处理方式。</li>
+</ul>
+<p>C 标准库将这些细节封装起来，为应用程序提供统一、方便的接口。</p>
+<p>以 Linux 中的 <code>read()</code> 为例：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">ssize_t</span> <span class="nf">read</span><span class="p">(</span><span class="kt">int</span> <span class="n">fd</span><span class="p">,</span> <span class="kt">void</span> <span class="o">*</span><span class="n">buf</span><span class="p">,</span> <span class="kt">size_t</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>应用程序调用 <code>read()</code> 后，libc 中的封装代码会按照当前架构规定的方式发起系统调用。</p>
+<p>系统调用完成后，内核返回结果：</p>
+<ul>
+<li>成功时返回实际读取的字节数。</li>
+<li>失败时返回负错误码。</li>
+</ul>
+<p>libc 通常会将负错误码转换为：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="k">return</span> <span class="o">-</span><span class="mi">1</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="n">errno</span> <span class="o">=</span> <span class="err">对应的错误码</span><span class="p">;</span>
+</span></span></code></pre></div><p>因此，应用程序看到的是 <code>-1</code> 和 <code>errno</code>，而不是直接看到内核内部的负错误码。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">ssize_t</span> <span class="n">n</span> <span class="o">=</span> <span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">buf</span><span class="p">));</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">if</span> <span class="p">(</span><span class="n">n</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="nf">perror</span><span class="p">(</span><span class="s">&#34;read&#34;</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这里的 <code>errno</code> 是 libc 提供的用户空间错误处理机制。</p>
+<p><strong>关键理解：libc 是系统调用的重要封装层，但它本身并不是内核的一部分。</strong></p>
+<h2 id="三系统调用的工作原理">三、系统调用的工作原理<a hidden class="anchor" aria-hidden="true" href="#三系统调用的工作原理">#</a></h2>
+<h3 id="31-系统调用的基本执行流程">3.1 系统调用的基本执行流程<a hidden class="anchor" aria-hidden="true" href="#31-系统调用的基本执行流程">#</a></h3>
+<p>理解系统调用最重要的是掌握它的完整执行路径。</p>
+<p>以应用程序调用 <code>read()</code> 为例：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">              User Space
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|          Application           |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|       read(fd, buf, size)      |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|          C Library             |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|       read() wrapper           |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|  设置系统调用号和参数          |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">========== 特权级切换 =============
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">              Kernel Space
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|       System Call Entry        |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|  保存寄存器和执行上下文         |
+</span></span><span class="line"><span class="cl">|  解析系统调用号                 |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|       System Call Table        |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|         sys_read()             |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|       VFS / Filesystem         |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|       读取文件数据              |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">|       Return to User           |
+</span></span><span class="line"><span class="cl">|                                |
+</span></span><span class="line"><span class="cl">|       返回读取结果              |
+</span></span><span class="line"><span class="cl">+--------------------------------+
+</span></span><span class="line"><span class="cl">                 |
+</span></span><span class="line"><span class="cl">                 v
+</span></span><span class="line"><span class="cl">              User Space
+</span></span></code></pre></div><p>整个过程可以分为以下几个阶段：</p>
+<ol>
+<li>应用程序调用 libc 提供的接口。</li>
+<li>libc 根据架构调用约定准备系统调用号和参数。</li>
+<li>CPU 执行专门的系统调用指令，进入内核。</li>
+<li>内核入口代码保存必要的执行上下文。</li>
+<li>内核根据系统调用号找到对应的处理函数。</li>
+<li>执行具体的系统调用逻辑。</li>
+<li>内核将返回值放入约定的寄存器。</li>
+<li>CPU 返回用户态，应用程序继续执行。</li>
+</ol>
+<p>其中最核心的部分是系统调用入口和系统调用表。</p>
+<h3 id="32-系统调用号system-call-number">3.2 系统调用号（System Call Number）<a hidden class="anchor" aria-hidden="true" href="#32-系统调用号system-call-number">#</a></h3>
+<p>内核需要知道用户程序究竟想调用哪个系统调用。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">read</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nf">write</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nf">open</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nf">close</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nf">getpid</span><span class="p">()</span>
+</span></span></code></pre></div><p>系统调用号就是用于标识系统调用的整数编号。</p>
+<p>每个系统调用都有对应的编号，用户空间在发起系统调用时，需要将编号传递给内核。</p>
+<p>内核通过这个编号找到相应的系统调用处理函数。</p>
+<p>例如，在某些 Linux x86-64 系统中：</p>
+<table>
+	<thead>
+			<tr>
+					<th>系统调用</th>
+					<th style="text-align: right">系统调用号</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>read</td>
+					<td style="text-align: right">0</td>
+			</tr>
+			<tr>
+					<td>write</td>
+					<td style="text-align: right">1</td>
+			</tr>
+			<tr>
+					<td>open</td>
+					<td style="text-align: right">2</td>
+			</tr>
+			<tr>
+					<td>close</td>
+					<td style="text-align: right">3</td>
+			</tr>
+			<tr>
+					<td>getpid</td>
+					<td style="text-align: right">39</td>
+			</tr>
+	</tbody>
+</table>
+<p>注意：系统调用编号与具体 ABI、处理器架构有关，不能将某个架构的编号直接套用到其他架构。</p>
+<p>系统调用号的主要作用是建立用户请求与内核处理函数之间的映射关系。</p>
+<h3 id="33-系统调用表system-call-table">3.3 系统调用表（System Call Table）<a hidden class="anchor" aria-hidden="true" href="#33-系统调用表system-call-table">#</a></h3>
+<p>Linux 内核通过系统调用表将系统调用号映射到具体的处理函数。</p>
+<p>可以将它理解为一个函数索引表：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="n">sys_call_table</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>  <span class="o">=</span> <span class="n">sys_read</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="n">sys_call_table</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>  <span class="o">=</span> <span class="n">sys_write</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="n">sys_call_table</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>  <span class="o">=</span> <span class="n">sys_open</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="n">sys_call_table</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span>  <span class="o">=</span> <span class="n">sys_close</span><span class="p">;</span>
+</span></span></code></pre></div><p>这只是帮助理解的示意代码，并不是现代 Linux 内核系统调用表的真实定义方式。</p>
+<p>当用户程序发起系统调用时，内核根据系统调用号查找对应的处理函数。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">系统调用号 = 0
+</span></span><span class="line"><span class="cl">       |
+</span></span><span class="line"><span class="cl">       v
+</span></span><span class="line"><span class="cl">sys_call_table[0]
+</span></span><span class="line"><span class="cl">       |
+</span></span><span class="line"><span class="cl">       v
+</span></span><span class="line"><span class="cl">    sys_read()
+</span></span></code></pre></div><p>这样，系统调用入口就不需要为每一个系统调用编写独立的入口代码，而是可以使用统一的分发机制。</p>
+<h3 id="34-系统调用性能">3.4 系统调用性能<a hidden class="anchor" aria-hidden="true" href="#34-系统调用性能">#</a></h3>
+<p>系统调用涉及用户态和内核态之间的切换，因此相比普通函数调用存在额外开销。</p>
+<p>普通函数调用通常涉及：</p>
+<ul>
+<li>参数传递。</li>
+<li>保存必要的寄存器。</li>
+<li>跳转到函数入口。</li>
+<li>执行函数。</li>
+<li>返回调用者。</li>
+</ul>
+<p>系统调用则额外涉及：</p>
+<ul>
+<li>CPU 特权级切换。</li>
+<li>进入内核入口代码。</li>
+<li>保存和恢复执行上下文。</li>
+<li>系统调用号解析和分发。</li>
+<li>返回用户空间。</li>
+</ul>
+<p>不过，系统调用的开销不能简单理解为一次特权级切换。</p>
+<p>例如，<code>read()</code> 可能涉及文件系统查找、页缓存访问、磁盘 I/O 和进程阻塞，这些操作的开销可能远远大于系统调用入口本身。</p>
+<p>因此，性能优化时需要区分：</p>
+<ol>
+<li>系统调用入口和返回的固定开销。</li>
+<li>系统调用实际执行的工作量。</li>
+<li>系统调用过程中可能发生的阻塞和调度开销。</li>
+</ol>
+<p>这也是为什么高性能网络程序会关注减少不必要的系统调用、批量处理 I/O，以及使用 <code>epoll</code> 等机制。</p>
+<h2 id="四系统调用处理程序">四、系统调用处理程序<a hidden class="anchor" aria-hidden="true" href="#四系统调用处理程序">#</a></h2>
+<h3 id="41-系统调用入口">4.1 系统调用入口<a hidden class="anchor" aria-hidden="true" href="#41-系统调用入口">#</a></h3>
+<p>系统调用的入口代码负责完成用户态到内核态的转换，并为后续执行做好准备。</p>
+<p>需要注意，系统调用入口并不是一个普通的 C 函数入口。</p>
+<p>CPU 需要通过专门的指令或架构提供的入口机制完成特权级转换。</p>
+<p>以 x86 架构为例，Linux 不同版本和不同架构使用过不同的系统调用入口机制。</p>
+<p>在较早的 x86 32 位 Linux 中，常见的是通过 <code>int $0x80</code> 触发软件中断。</p>
+<p>在现代 x86-64 Linux 中，通常使用 <code>syscall</code> 指令。</p>
+<p>RISC-V 则使用 <code>ecall</code> 指令进入异常处理流程。</p>
+<p>这些指令虽然不同，但本质上都是让处理器通过受控的机制进入更高特权级的内核代码。</p>
+<p>以 x86-64 为例，用户程序通常通过以下寄存器传递参数：</p>
+<table>
+	<thead>
+			<tr>
+					<th>寄存器</th>
+					<th>用途</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>RAX</td>
+					<td>系统调用号</td>
+			</tr>
+			<tr>
+					<td>RDI</td>
+					<td>第一个参数</td>
+			</tr>
+			<tr>
+					<td>RSI</td>
+					<td>第二个参数</td>
+			</tr>
+			<tr>
+					<td>RDX</td>
+					<td>第三个参数</td>
+			</tr>
+			<tr>
+					<td>R10</td>
+					<td>第四个参数</td>
+			</tr>
+			<tr>
+					<td>R8</td>
+					<td>第五个参数</td>
+			</tr>
+			<tr>
+					<td>R9</td>
+					<td>第六个参数</td>
+			</tr>
+			<tr>
+					<td>RAX</td>
+					<td>返回值</td>
+			</tr>
+	</tbody>
+</table>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>对应的系统调用参数可以理解为：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">RAX = __NR_read
+</span></span><span class="line"><span class="cl">RDI = fd
+</span></span><span class="line"><span class="cl">RSI = buf
+</span></span><span class="line"><span class="cl">RDX = count
+</span></span></code></pre></div><p>随后执行：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-asm" data-lang="asm"><span class="line"><span class="cl"><span class="nf">syscall</span>
+</span></span></code></pre></div><p>CPU 进入内核，内核入口代码根据系统调用号执行相应处理。</p>
+<p>这里需要特别注意：普通 x86-64 System V 函数调用约定与 Linux x86-64 系统调用约定并不完全相同。</p>
+<p>例如，普通函数调用的第四个参数使用 RCX，而系统调用的第四个参数使用 R10。</p>
+<p>这是因为 <code>syscall</code> 指令本身会使用 RCX 和 R11 保存返回相关信息。</p>
+<h3 id="42-系统调用号的检查与分发">4.2 系统调用号的检查与分发<a hidden class="anchor" aria-hidden="true" href="#42-系统调用号的检查与分发">#</a></h3>
+<p>进入内核之后，内核需要确定用户程序请求的系统调用是否合法。</p>
+<p>假设用户程序传入的系统调用号为：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="n">nr</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+</span></span></code></pre></div><p>内核会检查这个编号是否在有效范围内。</p>
+<p>如果编号合法，就根据系统调用表找到对应的处理函数。</p>
+<p>如果编号无效，则返回相应错误。</p>
+<p>这种设计有两个好处：</p>
+<ol>
+<li>用户空间只需要传递一个编号，内核就可以找到对应的操作。</li>
+<li>内核可以统一管理系统调用入口，不需要为每个系统调用分别实现一套硬件入口机制。</li>
+</ol>
+<p>系统调用入口还可能承担审计、跟踪、安全检查等工作。</p>
+<p>例如，Linux 提供了 seccomp 机制，可以限制进程允许使用的系统调用，从而缩小进程的攻击面。</p>
+<h3 id="43-参数传递">4.3 参数传递<a hidden class="anchor" aria-hidden="true" href="#43-参数传递">#</a></h3>
+<p>系统调用除了需要系统调用号，通常还需要参数。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>它需要三个参数：</p>
+<ul>
+<li><code>fd</code>：文件描述符。</li>
+<li><code>buf</code>：用户空间缓冲区地址。</li>
+<li><code>count</code>：希望读取的字节数。</li>
+</ul>
+<p>系统调用参数通常通过寄存器传递。</p>
+<p>在 x86-32 架构中，历史上的系统调用约定使用多个寄存器传递参数；当参数较多时，也可能通过寄存器传递一个指向参数区域的指针。</p>
+<p>现代 x86-64 则使用前面介绍的六个参数寄存器。</p>
+<p><strong>关键在于：参数传递只是把数据交给内核，并不意味着内核可以无条件信任这些数据。</strong></p>
+<p>尤其是指针参数，它们可能指向用户空间中的任意地址，因此必须进行安全检查。</p>
+<h2 id="五系统调用的实现">五、系统调用的实现<a hidden class="anchor" aria-hidden="true" href="#五系统调用的实现">#</a></h2>
+<h3 id="51-编写系统调用时需要考虑什么">5.1 编写系统调用时需要考虑什么？<a hidden class="anchor" aria-hidden="true" href="#51-编写系统调用时需要考虑什么">#</a></h3>
+<p>Linux 系统调用不仅是一个内核函数，更是一个长期维护的用户空间 ABI。</p>
+<p>一旦系统调用被广泛使用，应用程序就会依赖它的行为。</p>
+<p>因此，设计系统调用接口时需要格外谨慎。</p>
+<p>Robert Love 在本章中强调，设计新的系统调用时应当注意以下问题。</p>
+<p><strong>第一，系统调用应该有明确的职责。</strong></p>
+<p>一个系统调用最好只承担一个清晰的功能。</p>
+<p>不应该设计一个系统调用，让它根据大量不同的标志位执行完全不同的操作。</p>
+<p>这样的设计会使接口越来越复杂，也会增加维护难度。</p>
+<p><strong>第二，参数应该尽可能简单。</strong></p>
+<p>参数越多，接口越难理解，也越难保持长期兼容。</p>
+<p>设计时应该认真考虑哪些参数是真正必要的。</p>
+<p><strong>第三，考虑未来的扩展。</strong></p>
+<p>系统调用一旦发布，就不能随意修改参数含义和返回值语义。</p>
+<p>因此，一些系统调用会提供 <code>flags</code> 参数，用于在未来增加新能力。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">some_syscall</span><span class="p">(</span><span class="n">arg1</span><span class="p">,</span> <span class="n">arg2</span><span class="p">,</span> <span class="n">flags</span><span class="p">);</span>
+</span></span></code></pre></div><p>如果未来需要增加一种功能，可以定义新的 flag，而不必改变原有接口。</p>
+<p>这里的 flags 应当用于扩展同一项功能，而不是将一个系统调用变成多个毫不相关功能的集合。</p>
+<p><strong>第四，考虑可移植性。</strong></p>
+<p>系统调用可能需要支持 32 位和 64 位架构。</p>
+<p>因此，不应该随意依赖某种架构的数据类型大小、内存布局或者字节序。</p>
+<p><strong>第五，错误处理必须明确。</strong></p>
+<p>系统调用需要定义清楚：</p>
+<ul>
+<li>成功时返回什么？</li>
+<li>失败时返回什么？</li>
+<li>哪些错误码可能出现？</li>
+<li>参数无效时如何处理？</li>
+<li>部分操作成功时如何处理？</li>
+</ul>
+<p>这些语义一旦被应用程序依赖，就需要长期保持兼容。</p>
+<h3 id="52-一个简单的系统调用getpid">5.2 一个简单的系统调用：getpid()<a hidden class="anchor" aria-hidden="true" href="#52-一个简单的系统调用getpid">#</a></h3>
+<p>为了理解系统调用的实现，可以从 <code>getpid()</code> 入手。</p>
+<p>用户程序：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;stdio.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;unistd.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kt">int</span> <span class="nf">main</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">pid_t</span> <span class="n">pid</span> <span class="o">=</span> <span class="nf">getpid</span><span class="p">();</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="nf">printf</span><span class="p">(</span><span class="s">&#34;PID = %d</span><span class="se">\n</span><span class="s">&#34;</span><span class="p">,</span> <span class="n">pid</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这个函数用于获取当前进程的 PID。</p>
+<p>在内核中，它对应的实现逻辑非常简单：返回当前进程的进程标识符。</p>
+<p>在 Linux 内核中，可以看到类似这样的定义：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE0</span><span class="p">(</span><span class="n">getpid</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="nf">task_tgid_vnr</span><span class="p">(</span><span class="n">current</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这里需要理解三个关键概念。</p>
+<p><strong>1. SYSCALL_DEFINE0</strong></p>
+<p>这是 Linux 内核提供的系统调用定义宏。</p>
+<p>数字 <code>0</code> 表示该系统调用不需要参数。</p>
+<p>对于具有参数的系统调用，还可以使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE1</span><span class="p">(...)</span>
+</span></span><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE2</span><span class="p">(...)</span>
+</span></span><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE3</span><span class="p">(...)</span>
+</span></span></code></pre></div><p>依此类推。</p>
+<p><strong>2. current</strong></p>
+<p><code>current</code> 是 Linux 内核中用于获取当前任务（task）的重要接口。</p>
+<p>在系统调用执行期间，内核处于当前进程的执行上下文中，因此可以通过 <code>current</code> 获取发起系统调用的任务。</p>
+<p>它与第三章讨论的进程管理机制紧密相关。</p>
+<p><strong>3. task_tgid_vnr(current)</strong></p>
+<p>它用于获取当前任务对应的线程组 ID 在当前 PID 命名空间中的可见值。</p>
+<p>对于普通单线程进程，这通常就是我们熟悉的进程 PID。</p>
+<p>这个例子虽然简单，但很好地展示了系统调用的基本结构：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">用户程序调用 getpid()
+</span></span><span class="line"><span class="cl">        |
+</span></span><span class="line"><span class="cl">        v
+</span></span><span class="line"><span class="cl">libc 系统调用封装
+</span></span><span class="line"><span class="cl">        |
+</span></span><span class="line"><span class="cl">        v
+</span></span><span class="line"><span class="cl">内核系统调用入口
+</span></span><span class="line"><span class="cl">        |
+</span></span><span class="line"><span class="cl">        v
+</span></span><span class="line"><span class="cl">sys_getpid()
+</span></span><span class="line"><span class="cl">        |
+</span></span><span class="line"><span class="cl">        v
+</span></span><span class="line"><span class="cl">读取当前任务信息
+</span></span><span class="line"><span class="cl">        |
+</span></span><span class="line"><span class="cl">        v
+</span></span><span class="line"><span class="cl">返回 PID
+</span></span></code></pre></div><h3 id="53-参数验证为什么不能直接使用用户指针">5.3 参数验证：为什么不能直接使用用户指针？<a hidden class="anchor" aria-hidden="true" href="#53-参数验证为什么不能直接使用用户指针">#</a></h3>
+<p>这是本章非常重要的内容，也是理解内核安全性的关键。</p>
+<p>考虑下面这个系统调用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>其中 <code>buf</code> 是用户空间传入的指针。</p>
+<p>假设内核直接执行：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">memcpy</span><span class="p">(</span><span class="n">kernel_buf</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>这可能产生严重问题。</p>
+<p>因为用户程序可以传入：</p>
+<ul>
+<li>一个无效地址。</li>
+<li>一个没有映射的地址。</li>
+<li>一个没有读取权限的地址。</li>
+<li>一个指向内核空间的地址。</li>
+<li>一个在复制过程中被其他线程修改映射关系的地址。</li>
+</ul>
+<p>如果内核盲目访问这些地址，就可能发生内核缺页异常、非法访问，甚至导致安全漏洞。</p>
+<p>因此，<strong>内核不能将用户空间提供的指针当作可信的内核指针使用。</strong></p>
+<p>Linux 提供了一系列专门的用户空间数据访问接口。</p>
+<h4 id="1-copy_from_user">1. copy_from_user()<a hidden class="anchor" aria-hidden="true" href="#1-copy_from_user">#</a></h4>
+<p>当内核需要读取用户空间的数据时，使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">copy_from_user</span><span class="p">()</span>
+</span></span></code></pre></div><p>函数原型：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">unsigned</span> <span class="kt">long</span> <span class="nf">copy_from_user</span><span class="p">(</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">void</span> <span class="o">*</span><span class="n">to</span><span class="p">,</span>
+</span></span><span class="line"><span class="cl">    <span class="k">const</span> <span class="kt">void</span> <span class="n">__user</span> <span class="o">*</span><span class="n">from</span><span class="p">,</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">unsigned</span> <span class="kt">long</span> <span class="n">n</span>
+</span></span><span class="line"><span class="cl"><span class="p">);</span>
+</span></span></code></pre></div><p>参数含义：</p>
+<ul>
+<li><code>to</code>：内核空间的目标地址。</li>
+<li><code>from</code>：用户空间的源地址。</li>
+<li><code>n</code>：需要复制的字节数。</li>
+</ul>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">char</span> <span class="n">kernel_buf</span><span class="p">[</span><span class="mi">128</span><span class="p">];</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">if</span> <span class="p">(</span><span class="nf">copy_from_user</span><span class="p">(</span><span class="n">kernel_buf</span><span class="p">,</span> <span class="n">user_buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">kernel_buf</span><span class="p">)))</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="o">-</span><span class="n">EFAULT</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>注意，<code>copy_from_user()</code> 的返回值不是传统意义上的 0 成功、负数失败。</p>
+<p>它返回的是<strong>没有成功复制的字节数</strong>：</p>
+<ul>
+<li>返回 0：全部复制成功。</li>
+<li>返回非 0：存在未成功复制的字节。</li>
+</ul>
+<p>因此，不能简单地使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="k">if</span> <span class="p">(</span><span class="nf">copy_from_user</span><span class="p">(...</span> <span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
+</span></span></code></pre></div><p>来判断失败。</p>
+<h4 id="2-copy_to_user">2. copy_to_user()<a hidden class="anchor" aria-hidden="true" href="#2-copy_to_user">#</a></h4>
+<p>当内核需要向用户空间写入数据时，使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">copy_to_user</span><span class="p">()</span>
+</span></span></code></pre></div><p>函数原型：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">unsigned</span> <span class="kt">long</span> <span class="nf">copy_to_user</span><span class="p">(</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">void</span> <span class="n">__user</span> <span class="o">*</span><span class="n">to</span><span class="p">,</span>
+</span></span><span class="line"><span class="cl">    <span class="k">const</span> <span class="kt">void</span> <span class="o">*</span><span class="n">from</span><span class="p">,</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">unsigned</span> <span class="kt">long</span> <span class="n">n</span>
+</span></span><span class="line"><span class="cl"><span class="p">);</span>
+</span></span></code></pre></div><p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="kt">char</span> <span class="n">kernel_buf</span><span class="p">[]</span> <span class="o">=</span> <span class="s">&#34;Hello Linux&#34;</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">if</span> <span class="p">(</span><span class="nf">copy_to_user</span><span class="p">(</span><span class="n">user_buf</span><span class="p">,</span> <span class="n">kernel_buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">kernel_buf</span><span class="p">)))</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="o">-</span><span class="n">EFAULT</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这里的数据流向是：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">用户空间                内核空间
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">copy_from_user:
+</span></span><span class="line"><span class="cl">user_buf  -----------&gt;  kernel_buf
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">copy_to_user:
+</span></span><span class="line"><span class="cl">user_buf  &lt;-----------  kernel_buf
+</span></span></code></pre></div><p><code>copy_from_user()</code> 和 <code>copy_to_user()</code> 不只是简单的内存复制函数。</p>
+<p>它们还涉及用户地址访问检查以及对访问异常的处理。</p>
+<p>需要注意，使用这些函数并不意味着可以完全忽略并发问题。例如，用户线程仍可能在复制前后修改缓冲区内容。因此，对于需要保持数据一致性的复杂接口，还需要额外设计同步和数据校验机制。</p>
+<h4 id="3-__user-的作用">3. __user 的作用<a hidden class="anchor" aria-hidden="true" href="#3-__user-的作用">#</a></h4>
+<p>在内核代码中，经常可以看到：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="k">const</span> <span class="kt">char</span> <span class="n">__user</span> <span class="o">*</span><span class="n">filename</span><span class="p">;</span>
+</span></span></code></pre></div><p>这里的 <code>__user</code> 是一个用于标记用户空间指针的注解。</p>
+<p>它本身不是一种特殊的 C 指针类型，也不会自动完成地址检查。</p>
+<p>它的主要作用是帮助 Sparse 等静态分析工具识别用户空间指针，提醒开发者不能直接将其当作普通内核指针使用。</p>
+<p>因此：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="k">const</span> <span class="kt">char</span> <span class="n">__user</span> <span class="o">*</span><span class="n">user_ptr</span><span class="p">;</span>
+</span></span></code></pre></div><p>意味着这个指针来自用户空间，内核在访问它时必须使用适当的用户空间访问接口。</p>
+<h3 id="54-以-reboot-为例理解复杂系统调用">5.4 以 reboot() 为例理解复杂系统调用<a hidden class="anchor" aria-hidden="true" href="#54-以-reboot-为例理解复杂系统调用">#</a></h3>
+<p><code>getpid()</code> 的功能很简单，但实际系统调用往往需要处理更加复杂的参数和权限问题。</p>
+<p>例如，<code>reboot()</code> 系统调用允许用户请求系统重启、关机等操作。</p>
+<p>这种操作显然不能允许任何普通进程随意执行。</p>
+<p>因此，内核需要检查调用者是否具备相应权限。</p>
+<p>Linux 通过 capability 机制管理细粒度权限。</p>
+<p>例如，执行系统重启操作通常需要 <code>CAP_SYS_BOOT</code> 能力。</p>
+<p>同时，<code>reboot()</code> 还需要处理不同的命令参数，并针对不同命令执行不同的操作。</p>
+<p>这个例子说明，系统调用的实现并不是简单地执行一个函数，而是需要考虑：</p>
+<ol>
+<li>参数是否合法。</li>
+<li>调用者是否具有相应权限。</li>
+<li>用户指针是否可以安全访问。</li>
+<li>操作失败时应该返回什么错误。</li>
+<li>执行过程中是否可能发生阻塞或进程终止。</li>
+</ol>
+<h2 id="六系统调用上下文system-call-context">六、系统调用上下文（System Call Context）<a hidden class="anchor" aria-hidden="true" href="#六系统调用上下文system-call-context">#</a></h2>
+<p>这是本章另一个非常重要的知识点。</p>
+<p>系统调用不仅决定内核执行什么操作，也决定了内核当前处于什么执行上下文。</p>
+<h3 id="61-系统调用运行在进程上下文中">6.1 系统调用运行在进程上下文中<a hidden class="anchor" aria-hidden="true" href="#61-系统调用运行在进程上下文中">#</a></h3>
+<p>当用户进程发起系统调用时，内核代表这个进程执行相应的内核代码。</p>
+<p>因此，系统调用运行在进程上下文（Process Context）中。</p>
+<p>这意味着：</p>
+<ul>
+<li>当前任务可以通过 <code>current</code> 获取。</li>
+<li>系统调用能够访问当前进程相关的数据。</li>
+<li>内核可以使用大部分内核功能。</li>
+<li>系统调用执行过程中可以发生睡眠。</li>
+<li>系统调用执行过程中可以主动调用调度器。</li>
+</ul>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">count</span><span class="p">);</span>
+</span></span></code></pre></div><p>如果文件数据还没有准备好，内核可能需要等待 I/O 完成。</p>
+<p>此时，当前进程可以进入睡眠状态，调度器选择其他进程执行。</p>
+<p>当数据准备好后，内核唤醒原来的进程，它可以继续执行系统调用。</p>
+<p>整个过程可以理解为：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">用户进程 A
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    | read()
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">进入内核
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">发现数据尚未准备好
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">进程 A 睡眠
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">调度器选择进程 B
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">进程 B 执行
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">I/O 完成
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">唤醒进程 A
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">进程 A 继续执行
+</span></span><span class="line"><span class="cl">    |
+</span></span><span class="line"><span class="cl">    v
+</span></span><span class="line"><span class="cl">返回用户空间
+</span></span></code></pre></div><p>这里发生了进程调度，但需要注意：</p>
+<p><strong>进程进入睡眠不意味着系统调用已经结束。</strong></p>
+<p>它只是暂时停止执行，等待某个条件满足。</p>
+<h3 id="62-系统调用可以睡眠但中断处理程序不能随意睡眠">6.2 系统调用可以睡眠，但中断处理程序不能随意睡眠<a hidden class="anchor" aria-hidden="true" href="#62-系统调用可以睡眠但中断处理程序不能随意睡眠">#</a></h3>
+<p>理解这一点需要联系后续第七章的中断处理机制。</p>
+<p>系统调用运行在进程上下文中，因此可以在满足条件时主动睡眠。</p>
+<p>而硬件中断处理程序运行在中断上下文（Interrupt Context）中。</p>
+<p>中断处理程序不是由某个进程主动调用的普通内核代码，它可能在任意进程执行期间被硬件打断后执行。</p>
+<p>因此，中断上下文具有更严格的执行限制。</p>
+<p>例如：</p>
+<ul>
+<li>不能执行可能睡眠的操作。</li>
+<li>不能随意调用可能阻塞的函数。</li>
+<li>必须尽可能快速地完成必要工作。</li>
+</ul>
+<p>可以通过下面的表格理解二者的区别：</p>
+<table>
+	<thead>
+			<tr>
+					<th>特征</th>
+					<th>系统调用上下文</th>
+					<th>中断上下文</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>执行来源</td>
+					<td>用户进程请求</td>
+					<td>硬件中断</td>
+			</tr>
+			<tr>
+					<td>是否有当前任务</td>
+					<td>有</td>
+					<td>可能借用被打断任务的 current，但不代表由它发起</td>
+			</tr>
+			<tr>
+					<td>是否可以睡眠</td>
+					<td>可以，满足条件时</td>
+					<td>不可以</td>
+			</tr>
+			<tr>
+					<td>是否可以调度</td>
+					<td>可以</td>
+					<td>不能主动睡眠并等待调度</td>
+			</tr>
+			<tr>
+					<td>执行时间要求</td>
+					<td>取决于具体操作</td>
+					<td>应尽可能短</td>
+			</tr>
+	</tbody>
+</table>
+<p>需要注意，表格中的“系统调用可以睡眠”并不意味着所有系统调用都可以无条件睡眠。例如，持有自旋锁、关闭抢占或者处于其他原子上下文时，仍然不能执行可能睡眠的操作。</p>
+<h3 id="63-系统调用与内核抢占">6.3 系统调用与内核抢占<a hidden class="anchor" aria-hidden="true" href="#63-系统调用与内核抢占">#</a></h3>
+<p>Linux 内核支持抢占式执行机制。</p>
+<p>在允许内核抢占的情况下，即使当前正在执行内核代码，也可能因为更高优先级的任务需要运行而发生调度。</p>
+<p>系统调用处于进程上下文，因此通常能够参与内核抢占机制。</p>
+<p>但是否可以被抢占，还受到当前抢占状态、锁状态以及内核配置等因素影响。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">spin_lock</span><span class="p">(</span><span class="o">&amp;</span><span class="n">lock</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="cm">/* 临界区 */</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="nf">spin_unlock</span><span class="p">(</span><span class="o">&amp;</span><span class="n">lock</span><span class="p">);</span>
+</span></span></code></pre></div><p>持有普通自旋锁期间，内核会阻止当前 CPU 上发生不允许的抢占或睡眠行为。</p>
+<p>因此，编写系统调用时必须注意锁的使用方式。</p>
+<p>一个特别重要的原则是：</p>
+<p><strong>不能在持有自旋锁时调用可能睡眠的函数。</strong></p>
+<p>否则可能引发内核警告、死锁或其他严重问题。</p>
+<h2 id="七将系统调用绑定到内核">七、将系统调用绑定到内核<a hidden class="anchor" aria-hidden="true" href="#七将系统调用绑定到内核">#</a></h2>
+<p>前面介绍了系统调用的实现逻辑，那么一个新的系统调用如何真正成为 Linux 内核的一部分？</p>
+<p>这里需要区分两个阶段：</p>
+<ol>
+<li>编写系统调用的实现函数。</li>
+<li>将实现函数注册到内核的系统调用机制中。</li>
+</ol>
+<p>只有完成这两个阶段，用户空间才能通过系统调用接口使用它。</p>
+<h3 id="71-传统-linux-26-内核中的实现方式">7.1 传统 Linux 2.6 内核中的实现方式<a hidden class="anchor" aria-hidden="true" href="#71-传统-linux-26-内核中的实现方式">#</a></h3>
+<p>本书主要讨论 Linux 2.6 内核，因此书中介绍的系统调用注册方式具有明显的历史版本特征。</p>
+<p>传统实现通常涉及以下几个步骤。</p>
+<p><strong>第一步：实现系统调用函数。</strong></p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="n">asmlinkage</span> <span class="kt">long</span> <span class="nf">sys_foo</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>其中：</p>
+<ul>
+<li><code>asmlinkage</code> 是与体系结构调用约定相关的修饰符。</li>
+<li><code>long</code> 用于表示系统调用的返回值。</li>
+<li><code>sys_foo()</code> 是系统调用处理函数。</li>
+</ul>
+<p>需要注意，<code>asmlinkage</code> 的具体含义与当时的架构和编译约定有关，不应该将其理解为所有现代 Linux 架构都必须使用的统一规则。</p>
+<p><strong>第二步：将系统调用加入系统调用表。</strong></p>
+<p>在对应体系结构的系统调用表中添加一个条目，将系统调用号映射到 <code>sys_foo()</code>。</p>
+<p>例如，传统 x86 实现中会涉及体系结构相关的系统调用表。</p>
+<p><strong>第三步：分配系统调用号。</strong></p>
+<p>每个系统调用都需要一个唯一的系统调用编号。</p>
+<p>用户空间需要知道这个编号，才能发起对应请求。</p>
+<p><strong>第四步：编译系统调用实现。</strong></p>
+<p>确保实现代码被编译进内核，而不是仅仅编译成一个普通内核模块。</p>
+<h3 id="72-现代-linux-内核中的实现方式">7.2 现代 Linux 内核中的实现方式<a hidden class="anchor" aria-hidden="true" href="#72-现代-linux-内核中的实现方式">#</a></h3>
+<p>现代 Linux 内核已经对系统调用定义、入口和注册方式进行了大量改进。</p>
+<p>例如，现代内核通常使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE0</span><span class="p">(</span><span class="n">foo</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>对于有参数的系统调用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="nf">SYSCALL_DEFINE2</span><span class="p">(</span><span class="n">foo</span><span class="p">,</span> <span class="kt">int</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="kt">char</span> <span class="n">__user</span> <span class="o">*</span><span class="p">,</span> <span class="n">buf</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>这些宏不仅仅是简化函数定义，还会配合内核的系统调用包装机制生成相应代码。</p>
+<p>在现代 Linux 中，新增系统调用通常还需要考虑：</p>
+<ul>
+<li>在 <code>include/linux/syscalls.h</code> 中添加声明。</li>
+<li>更新体系结构对应的系统调用表。</li>
+<li>在适用的情况下更新通用系统调用表。</li>
+<li>提供必要的配置选项和兼容处理。</li>
+<li>添加系统调用的自测代码和文档。</li>
+</ul>
+<p>例如，较新的内核版本对 RISC-V 等架构采用了 <code>scripts/syscall.tbl</code> 这样的通用系统调用表机制。</p>
+<p>而 x86-64 则有自己的系统调用表文件。</p>
+<p>因此，<strong>不要直接照搬 Linux 2.6 的系统调用注册方法到现代内核中。</strong></p>
+<p>具体实现应该以目标内核版本的源码和官方开发文档为准。</p>
+<h2 id="八用户空间如何使用新的系统调用">八、用户空间如何使用新的系统调用？<a hidden class="anchor" aria-hidden="true" href="#八用户空间如何使用新的系统调用">#</a></h2>
+<p>系统调用实现并注册之后，还需要让用户空间程序能够使用它。</p>
+<p>在本书介绍的传统方式中，可以通过定义系统调用号和使用系统调用封装宏实现。</p>
+<p>例如：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#define __NR_foo 283
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="cm">/* 通过系统调用封装机制调用 foo() */</span>
+</span></span></code></pre></div><p>用户程序通过系统调用编号和参数，触发相应的系统调用入口。</p>
+<p>现代 Linux 用户空间通常可以使用 libc 提供的接口，也可以通过 <code>syscall()</code> 函数直接调用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#define _GNU_SOURCE
+</span></span></span><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;unistd.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;sys/syscall.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kt">int</span> <span class="nf">main</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">long</span> <span class="n">ret</span> <span class="o">=</span> <span class="nf">syscall</span><span class="p">(</span><span class="n">SYS_getpid</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p><code>syscall()</code> 是 libc 提供的通用系统调用封装接口。</p>
+<p>它会根据当前体系结构的系统调用约定，将系统调用号和参数传递给内核。</p>
+<p>但是，直接使用 <code>syscall()</code> 并不意味着可以随意调用任何系统调用。调用者仍然需要知道目标系统调用的编号、参数类型、参数顺序和返回值语义。</p>
+<p>另外，直接使用系统调用编号会降低程序的可移植性。</p>
+<h2 id="九为什么不应该轻易增加系统调用">九、为什么不应该轻易增加系统调用？<a hidden class="anchor" aria-hidden="true" href="#九为什么不应该轻易增加系统调用">#</a></h2>
+<p>既然系统调用能够为用户空间提供直接访问内核功能的接口，那么是否应该尽可能多地增加系统调用？</p>
+<p>答案是否定的。</p>
+<p>系统调用是内核与用户空间之间的重要 ABI，一旦发布，就需要长期维护兼容性。</p>
+<h3 id="91-系统调用的优点">9.1 系统调用的优点<a hidden class="anchor" aria-hidden="true" href="#91-系统调用的优点">#</a></h3>
+<ul>
+<li>接口直接，使用方便。</li>
+<li>可以提供高效的内核服务访问方式。</li>
+<li>能够明确地定义用户空间与内核空间之间的交互协议。</li>
+<li>适合提供需要内核特权或内核资源管理能力的功能。</li>
+</ul>
+<h3 id="92-系统调用的缺点">9.2 系统调用的缺点<a hidden class="anchor" aria-hidden="true" href="#92-系统调用的缺点">#</a></h3>
+<p><strong>第一，ABI 需要长期维护。</strong></p>
+<p>一旦应用程序开始依赖某个系统调用，内核就不能随意改变它的参数、返回值和行为。</p>
+<p>否则可能破坏现有用户程序。</p>
+<p><strong>第二，需要考虑不同架构。</strong></p>
+<p>系统调用不仅涉及内核函数，还涉及体系结构入口和系统调用表。</p>
+<p>一个新系统调用可能需要在多个架构中分别完成注册和兼容工作。</p>
+<p><strong>第三，开发与维护成本较高。</strong></p>
+<p>新系统调用需要经过接口设计、代码实现、测试、审查和长期维护。</p>
+<p><strong>第四，不适合简单的信息交换。</strong></p>
+<p>如果只是希望用户空间读取一些内核信息，专门增加系统调用可能过于复杂。</p>
+<h3 id="93-系统调用的替代方案">9.3 系统调用的替代方案<a hidden class="anchor" aria-hidden="true" href="#93-系统调用的替代方案">#</a></h3>
+<p>Linux 提供了多种用户空间与内核空间交互机制。</p>
+<table>
+	<thead>
+			<tr>
+					<th>机制</th>
+					<th>主要用途</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>系统调用</td>
+					<td>提供正式的内核服务接口</td>
+			</tr>
+			<tr>
+					<td>设备文件</td>
+					<td>通过文件操作访问设备</td>
+			</tr>
+			<tr>
+					<td>ioctl</td>
+					<td>对设备或内核对象执行控制操作</td>
+			</tr>
+			<tr>
+					<td>procfs</td>
+					<td>暴露进程及内核相关信息</td>
+			</tr>
+			<tr>
+					<td>sysfs</td>
+					<td>暴露设备和内核对象模型</td>
+			</tr>
+			<tr>
+					<td>netlink</td>
+					<td>用户空间与内核之间进行结构化消息通信</td>
+			</tr>
+			<tr>
+					<td>mmap</td>
+					<td>将内核管理的内存映射到用户空间</td>
+			</tr>
+	</tbody>
+</table>
+<p>例如，如果需要向用户空间暴露设备状态，可以考虑：</p>
+<ul>
+<li>通过 sysfs 提供简单属性。</li>
+<li>通过 procfs 暴露适合 procfs 的信息。</li>
+<li>通过设备文件的 <code>read()</code>、<code>write()</code> 接口交换数据。</li>
+<li>通过 <code>ioctl()</code> 提供设备控制功能。</li>
+</ul>
+<p>如果需要复杂的双向消息通信，可以考虑 netlink。</p>
+<p>因此，在设计新的内核功能时，应该先问自己：</p>
+<p><strong>这个需求是否真的需要一个新的系统调用？</strong></p>
+<p>如果现有机制已经能够清晰、安全地满足需求，就没有必要增加新的系统调用。</p>
+<h2 id="十本章总结">十、本章总结<a hidden class="anchor" aria-hidden="true" href="#十本章总结">#</a></h2>
+<p>本章围绕 Linux 系统调用展开，解释了用户空间如何通过受控入口请求内核服务，以及内核如何处理这些请求。</p>
+<p>需要掌握的核心知识点如下。</p>
+<h3 id="101-核心知识点">10.1 核心知识点<a hidden class="anchor" aria-hidden="true" href="#101-核心知识点">#</a></h3>
+<p><strong>1. 系统调用是用户空间访问内核服务的正式接口。</strong></p>
+<p>它为用户程序提供受控的内核功能访问机制，保证系统资源能够被统一管理。</p>
+<p><strong>2. API 不等于系统调用。</strong></p>
+<p>应用程序通常通过 libc 提供的 API 使用系统调用，libc 负责封装底层调用约定和错误处理。</p>
+<p><strong>3. 系统调用需要经过 CPU 提供的受控入口。</strong></p>
+<p>不同架构使用不同的系统调用指令，例如 x86-64 的 <code>syscall</code> 和 RISC-V 的 <code>ecall</code>。</p>
+<p><strong>4. 系统调用号用于定位具体的系统调用处理函数。</strong></p>
+<p>内核通过系统调用表等分发机制将系统调用号映射到具体实现。</p>
+<p><strong>5. 不能直接信任用户空间传入的指针。</strong></p>
+<p>内核必须使用 <code>copy_from_user()</code>、<code>copy_to_user()</code> 等接口安全地访问用户空间数据。</p>
+<p><strong>6. 系统调用运行在进程上下文中。</strong></p>
+<p>因此，满足相应条件时可以睡眠、阻塞和参与进程调度。</p>
+<p><strong>7. 系统调用是需要长期维护的 ABI。</strong></p>
+<p>设计新的系统调用时必须考虑接口稳定性、兼容性、可扩展性和跨架构支持。</p>
+<h3 id="102-与前后章节的联系">10.2 与前后章节的联系<a hidden class="anchor" aria-hidden="true" href="#102-与前后章节的联系">#</a></h3>
+<p>本章的知识点与前面以及后续章节存在紧密联系：</p>
+<ul>
+<li>第三章 Process Management：理解 <code>current</code>、进程描述符和进程上下文。</li>
+<li>第四章 Process Scheduling：理解系统调用阻塞后如何触发进程调度。</li>
+<li>第六章 Kernel Data Structures：理解内核如何使用各种数据结构管理系统资源。</li>
+<li>第七章 Interrupts and Interrupt Handlers：理解系统调用上下文与中断上下文的区别。</li>
+<li>第九、十章 Kernel Synchronization：理解系统调用执行过程中如何保护共享数据。</li>
+</ul>
+<p>从整个操作系统的角度看，系统调用是连接应用程序与内核各个子系统的关键入口。</p>
+<p>当我们调用 <code>read()</code> 时，背后可能涉及系统调用入口、进程管理、VFS、文件系统、页缓存、块设备层和设备驱动。</p>
+<p>因此，理解系统调用不仅是理解一个接口，更是理解 Linux 内核各个子系统如何协同工作的起点。</p>
+<h2 id="十一实践与思考">十一、实践与思考<a hidden class="anchor" aria-hidden="true" href="#十一实践与思考">#</a></h2>
+<p>仅仅阅读系统调用的实现还不够，建议结合 Linux 源码和调试工具进行验证。</p>
+<h3 id="111-使用-strace-观察系统调用">11.1 使用 strace 观察系统调用<a hidden class="anchor" aria-hidden="true" href="#111-使用-strace-观察系统调用">#</a></h3>
+<p>编写一个简单程序：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-c" data-lang="c"><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;fcntl.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#include</span> <span class="cpf">&lt;unistd.h&gt;</span><span class="cp">
+</span></span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kt">int</span> <span class="nf">main</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span>
+</span></span><span class="line"><span class="cl">    <span class="kt">int</span> <span class="n">fd</span> <span class="o">=</span> <span class="nf">open</span><span class="p">(</span><span class="s">&#34;test.txt&#34;</span><span class="p">,</span> <span class="n">O_RDONLY</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">if</span> <span class="p">(</span><span class="n">fd</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">        <span class="k">return</span> <span class="mi">1</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="kt">char</span> <span class="n">buf</span><span class="p">[</span><span class="mi">64</span><span class="p">];</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="nf">read</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">buf</span><span class="p">));</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="nf">close</span><span class="p">(</span><span class="n">fd</span><span class="p">);</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">    <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre></div><p>使用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-bash" data-lang="bash"><span class="line"><span class="cl">strace ./test
+</span></span></code></pre></div><p>观察程序执行过程中发生了哪些系统调用。</p>
+<p>也可以只跟踪文件相关的系统调用：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-bash" data-lang="bash"><span class="line"><span class="cl">strace -e <span class="nv">trace</span><span class="o">=</span>openat,read,close ./test
+</span></span></code></pre></div><p>注意：在现代 Linux 中，glibc 的 <code>open()</code> 通常会通过 <code>openat()</code> 系统调用实现，因此观察到 <code>openat()</code> 并不意味着程序没有调用 <code>open()</code>。</p>
+<h3 id="112-查看系统调用编号">11.2 查看系统调用编号<a hidden class="anchor" aria-hidden="true" href="#112-查看系统调用编号">#</a></h3>
+<p>在 Linux x86-64 环境中，可以查看：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-bash" data-lang="bash"><span class="line"><span class="cl">cat /usr/include/asm/unistd_64.h
+</span></span></code></pre></div><p>也可以搜索：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-bash" data-lang="bash"><span class="line"><span class="cl">grep -E <span class="s1">&#39;__NR_(read|write|getpid)&#39;</span> <span class="se">\
+</span></span></span><span class="line"><span class="cl">    /usr/include/asm/unistd_64.h
+</span></span></code></pre></div><p>需要注意，用户空间头文件可能来自系统安装的内核 UAPI 头文件，和当前运行内核的源码版本不一定完全一致。</p>
+<h3 id="113-阅读内核源码">11.3 阅读内核源码<a hidden class="anchor" aria-hidden="true" href="#113-阅读内核源码">#</a></h3>
+<p>建议重点阅读以下源码位置：</p>
+<table>
+	<thead>
+			<tr>
+					<th>文件或目录</th>
+					<th>关注内容</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>kernel/sys.c</code></td>
+					<td>一些通用系统调用实现</td>
+			</tr>
+			<tr>
+					<td><code>kernel/</code></td>
+					<td>系统调用及相关内核逻辑</td>
+			</tr>
+			<tr>
+					<td><code>include/linux/syscalls.h</code></td>
+					<td>系统调用声明</td>
+			</tr>
+			<tr>
+					<td><code>include/linux/uaccess.h</code></td>
+					<td>用户空间数据访问接口</td>
+			</tr>
+			<tr>
+					<td><code>arch/x86/entry/</code></td>
+					<td>x86 系统调用入口</td>
+			</tr>
+			<tr>
+					<td><code>arch/x86/entry/syscalls/</code></td>
+					<td>x86 系统调用表</td>
+			</tr>
+			<tr>
+					<td><code>scripts/syscall.tbl</code></td>
+					<td>使用通用系统调用表的架构</td>
+			</tr>
+	</tbody>
+</table>
+<p>这些路径会随着 Linux 内核版本变化，阅读时应以实际源码为准。</p>
+<h3 id="114-推荐实践跟踪-read-系统调用">11.4 推荐实践：跟踪 read() 系统调用<a hidden class="anchor" aria-hidden="true" href="#114-推荐实践跟踪-read-系统调用">#</a></h3>
+<p>建议选择一个简单的 <code>read()</code> 调用，从用户空间一直追踪到内核空间。</p>
+<p>重点回答以下问题：</p>
+<ol>
+<li>用户程序调用的 <code>read()</code> 是哪个库中的函数？</li>
+<li>libc 如何将参数传递给内核？</li>
+<li>CPU 通过什么指令进入内核？</li>
+<li>内核如何识别 <code>read</code> 系统调用？</li>
+<li>系统调用如何进入具体的内核实现？</li>
+<li>内核如何访问用户空间缓冲区？</li>
+<li>如果数据尚未准备好，当前进程会发生什么？</li>
+<li>内核如何将结果返回给用户程序？</li>
+</ol>
+<p>如果能够完整回答这八个问题，就基本掌握了本章的核心思想。</p>
+<p><strong>本章最重要的收获：系统调用并不是简单地让用户程序调用一个内核函数，而是建立了一套安全、稳定、可维护的用户空间与内核空间交互机制。</strong></p>
+
+
+  </div>
+
+  <footer class="post-footer">
+    <ul class="post-tags">
+      <li><a href="http://localhost:1313/tags/linux%E5%86%85%E6%A0%B8%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%AE%9E%E7%8E%B0/">Linux内核设计与实现</a></li>
+      <li><a href="http://localhost:1313/tags/%E7%B3%BB%E7%BB%9F%E8%B0%83%E7%94%A8/">系统调用</a></li>
+    </ul>
+<nav class="paginav">
+  <a class="prev" href="http://localhost:1313/posts/oscamp-rust01/">
+    <span class="title">« Prev</span>
+    <span></span>
+  </a>
+  <a class="next" href="http://localhost:1313/posts/freertos1/">
+    <span class="title">Next »</span>
+    <span>FreeRTOS book 第一章：简介</span>
+  </a>
+</nav>
+
+  </footer>
+</article>
+    </main>
+    
+<footer class="footer">
+        <span>&copy; 2026 <a href="http://localhost:1313/">Minghan的博客</a></span> · 
+
+    
+    
+    <span>
+        Powered by
+        <a href="https://gohugo.io/?utm_source=papermod" rel="noopener" target="_blank">Hugo</a> &
+        <a href="https://github.com/adityatelange/hugo-PaperMod/" rel="noopener" target="_blank">PaperMod</a>
+    </span>
+</footer>
+<a href="#top" id="top-link" class="top-link hidden" aria-label="go to top" title="Go to Top (Alt + G)" accesskey="g">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevrons-up">
+        <polyline points="17 11 12 6 7 11"></polyline>
+        <polyline points="17 18 12 13 7 18"></polyline>
+    </svg>
+</a><script src="/js/toc-scrollspy.js" defer></script>
+
+<script>
+    let menu = document.getElementById('menu');
+    if (menu) {
+        
+        const scrollPosition = localStorage.getItem("menu-scroll-position");
+        if (scrollPosition) {
+            menu.scrollLeft = parseInt(scrollPosition, 10);
+        }
+        
+        menu.onscroll = function () {
+            localStorage.setItem("menu-scroll-position", menu.scrollLeft);
+        }
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener("click", function (e) {
+            e.preventDefault();
+            var id = this.getAttribute("href").substr(1);
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView({
+                    behavior: "smooth"
+                });
+            } else {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView();
+            }
+            if (id === "top") {
+                history.replaceState(null, null, " ");
+            } else {
+                history.pushState(null, null, `#${id}`);
+            }
+        });
+    });
+
+</script>
+<script>
+    var toplink = document.getElementById("top-link");
+    window.onscroll = function () {
+        const scrollThreshold = window.innerHeight;
+        if (document.body.scrollTop > scrollThreshold || document.documentElement.scrollTop > scrollThreshold) {
+            toplink.classList.remove("hidden");
+        } else {
+            toplink.classList.add("hidden");
+        }
+    };
+
+</script>
+<script>
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        const html = document.querySelector("html");
+        if (html.dataset.theme === "dark") {
+            html.dataset.theme = 'light';
+            localStorage.setItem("pref-theme", 'light');
+        } else {
+            html.dataset.theme = 'dark';
+            localStorage.setItem("pref-theme", 'dark');
+        }
+    })
+
+</script>
+<script>
+    document.querySelectorAll('pre > code').forEach((codeblock) => {
+        const container = codeblock.parentNode.parentNode;
+
+        const copybutton = document.createElement('button');
+        copybutton.classList.add('copy-code');
+        copybutton.innerHTML = 'copy';
+
+        function copyingDone() {
+            copybutton.innerHTML = 'copied!';
+            setTimeout(() => {
+                copybutton.innerHTML = 'copy';
+            }, 2000);
+        }
+
+        copybutton.addEventListener('click', (cb) => {
+            if ('clipboard' in navigator) {
+                navigator.clipboard.writeText(codeblock.textContent);
+                copyingDone();
+                return;
+            }
+
+            const range = document.createRange();
+            range.selectNodeContents(codeblock);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            try {
+                document.execCommand('copy');
+                copyingDone();
+            } catch (e) { };
+            selection.removeRange(range);
+        });
+
+        if (container.classList.contains("highlight")) {
+            container.appendChild(copybutton);
+        } else if (container.parentNode.firstChild == container) {
+            
+        } else if (codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName == "TABLE") {
+            
+            codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(copybutton);
+        } else {
+            
+            codeblock.parentNode.appendChild(copybutton);
+        }
+    });
+</script>
+</body>
+
+</html>

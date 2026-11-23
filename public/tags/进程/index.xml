@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>进程 on Minghan的博客</title>
+    <link>http://localhost:1313/tags/%E8%BF%9B%E7%A8%8B/</link>
+    <description>Recent content in 进程 on Minghan的博客</description>
+    <generator>Hugo</generator>
+    <language>zh-CN</language>
+    <lastBuildDate>Mon, 23 Nov 2026 18:43:52 +0800</lastBuildDate>
+    <atom:link href="http://localhost:1313/tags/%E8%BF%9B%E7%A8%8B/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Rust: 深入理解子进程与管道（Process &amp; Pipes）</title>
+      <link>http://localhost:1313/posts/oscamp-rust01/</link>
+      <pubDate>Mon, 23 Nov 2026 18:43:52 +0800</pubDate>
+      <guid>http://localhost:1313/posts/oscamp-rust01/</guid>
+      <description>&lt;p&gt;在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 &lt;code&gt;std::process::Command&lt;/code&gt; 和 &lt;code&gt;Stdio::piped()&lt;/code&gt;，将底层的 &lt;code&gt;fork()&lt;/code&gt;、&lt;code&gt;execve()&lt;/code&gt;、&lt;code&gt;pipe()&lt;/code&gt;、&lt;code&gt;dup2()&lt;/code&gt; 和 &lt;code&gt;waitpid()&lt;/code&gt; 封装成了类型安全、资源自动回收的接口。&lt;/p&gt;
+&lt;p&gt;本文将围绕一套经典的 Rust 进程与管道练习（涵盖 &lt;code&gt;run_command&lt;/code&gt;、&lt;code&gt;pipe_through_cat&lt;/code&gt;、&lt;code&gt;get_exit_code&lt;/code&gt;、&lt;code&gt;run_command_with_result&lt;/code&gt; 与 &lt;code&gt;pipe_through_grep&lt;/code&gt;），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。&lt;/p&gt;
+&lt;h2 id=&#34;一核心-os-原语与-rust-映射&#34;&gt;一、核心 OS 原语与 Rust 映射&lt;/h2&gt;
+&lt;p&gt;理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;**进程创建：&lt;code&gt;Command::new()&lt;/code&gt; + &lt;code&gt;.spawn()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;fork()&lt;/code&gt; + &lt;code&gt;execve()**&lt;/code&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;fork()&lt;/code&gt; 复制当前进程上下文生成子进程；&lt;code&gt;execve()&lt;/code&gt; 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。&lt;/li&gt;
+&lt;li&gt;注意：&lt;code&gt;Command::new(program)&lt;/code&gt; 本身只是一个&lt;strong&gt;配置构建器（Builder）&lt;/strong&gt;，并不会立即创建进程；真正触发系统调用的是 &lt;code&gt;.spawn()&lt;/code&gt;、&lt;code&gt;.output()&lt;/code&gt; 或 &lt;code&gt;.status()&lt;/code&gt;。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;2&#34;&gt;
+&lt;li&gt;**管道建立与重定向：&lt;code&gt;Stdio::piped()&lt;/code&gt; → &lt;code&gt;pipe()&lt;/code&gt; + &lt;code&gt;dup2()**&lt;/code&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;pipe()&lt;/code&gt; 创建一对文件描述符（读端 &lt;code&gt;fd[0]&lt;/code&gt; 与写端 &lt;code&gt;fd[1]&lt;/code&gt;）；在子进程 &lt;code&gt;execve()&lt;/code&gt; 之前，通过 &lt;code&gt;dup2()&lt;/code&gt; 将管道端重定向到子进程的标准输入（&lt;code&gt;stdin&lt;/code&gt;, fd 0）或标准输出（&lt;code&gt;stdout&lt;/code&gt;, fd 1）。&lt;/li&gt;
+&lt;li&gt;如果不显式指定 &lt;code&gt;.stdout(Stdio::piped())&lt;/code&gt;，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 &lt;code&gt;stdout&lt;/code&gt;，父进程无法在内存中捕获字节流。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;3&#34;&gt;
+&lt;li&gt;**等待与回收：&lt;code&gt;.wait()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;waitpid()**&lt;/code&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;父进程需要通过 &lt;code&gt;waitpid()&lt;/code&gt; 等待子进程结束并回收退出状态，避免产生&lt;strong&gt;僵尸进程（Zombie Process）&lt;/strong&gt;。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;ExitStatus::code()&lt;/code&gt; 提取的是正常退出时的退出码（通常为 &lt;code&gt;0..=255&lt;/code&gt;）；若进程被信号终止（如 &lt;code&gt;SIGKILL&lt;/code&gt;、&lt;code&gt;SIGPIPE&lt;/code&gt;），&lt;code&gt;.code()&lt;/code&gt; 会返回 &lt;code&gt;None&lt;/code&gt;。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;4&#34;&gt;
+&lt;li&gt;**资源与生命周期管理：RAII 与 &lt;code&gt;drop()&lt;/code&gt; → &lt;code&gt;close()**&lt;/code&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 &lt;code&gt;drop&lt;/code&gt; 时关闭对应的文件描述符。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;双向管道中最经典的死锁/阻塞点&lt;/strong&gt;：父进程持有子进程 &lt;code&gt;stdin&lt;/code&gt; 的写端句柄。如果父进程写完数据后不及时 &lt;code&gt;drop(stdin)&lt;/code&gt;，写端一直保持打开状态，子进程（如 &lt;code&gt;cat&lt;/code&gt; 或 &lt;code&gt;grep&lt;/code&gt;）就会一直等待更多输入而无法收到 &lt;code&gt;EOF&lt;/code&gt;，从而卡死。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;hr&gt;
+&lt;h2 id=&#34;二五个练习场景拆解与实现要点&#34;&gt;二、五个练习场景拆解与实现要点&lt;/h2&gt;
+&lt;h3 id=&#34;1-基础命令执行与输出捕获run_command&#34;&gt;1. 基础命令执行与输出捕获：&lt;code&gt;run_command&lt;/code&gt;&lt;/h3&gt;
+&lt;p&gt;目标：运行命令并捕获其标准输出字符串。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

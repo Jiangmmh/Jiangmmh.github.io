@@ -6,15 +6,76 @@
     <description>Recent content in 操作系统 on Minghan的博客</description>
     <generator>Hugo</generator>
     <language>zh-CN</language>
-    <lastBuildDate>Mon, 16 Nov 2026 12:43:57 +0800</lastBuildDate>
+    <lastBuildDate>Tue, 17 Nov 2026 21:32:53 +0800</lastBuildDate>
     <atom:link href="http://localhost:1313/categories/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>LKD阅读笔记-第五章-系统调用</title>
+      <link>http://localhost:1313/posts/lkd05/</link>
+      <pubDate>Tue, 17 Nov 2026 21:32:53 +0800</pubDate>
+      <guid>http://localhost:1313/posts/lkd05/</guid>
+      <description>&lt;h2 id=&#34;一系统调用用户空间与内核空间的桥梁&#34;&gt;一、系统调用：用户空间与内核空间的桥梁&lt;/h2&gt;
+&lt;h3 id=&#34;11-为什么需要系统调用&#34;&gt;1.1 为什么需要系统调用？&lt;/h3&gt;
+&lt;p&gt;在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。&lt;/p&gt;
+&lt;p&gt;这种划分并不是简单的软件组织方式，而是一种重要的安全机制。&lt;/p&gt;
+&lt;p&gt;用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;读取磁盘文件，需要操作系统提供文件系统和块设备支持。&lt;/li&gt;
+&lt;li&gt;创建进程，需要操作系统分配资源并建立进程控制结构。&lt;/li&gt;
+&lt;li&gt;申请内存，需要操作系统管理虚拟地址空间和物理内存。&lt;/li&gt;
+&lt;li&gt;访问网络，需要操作系统提供网络协议栈和网卡驱动。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;如果允许用户程序直接执行这些操作，将会带来严重的问题：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;安全性问题&lt;/strong&gt;：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;资源管理问题&lt;/strong&gt;：多个程序可能同时操作同一设备，导致资源冲突。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;系统稳定性问题&lt;/strong&gt;：用户程序中的错误可能直接破坏整个系统。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;抽象与兼容性问题&lt;/strong&gt;：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。&lt;/p&gt;
+&lt;p&gt;这就是系统调用（System Call）。&lt;/p&gt;
+&lt;p&gt;系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。&lt;/p&gt;
+&lt;p&gt;例如：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-c&#34; data-lang=&#34;c&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;fcntl.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;unistd.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;main&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;kt&#34;&gt;void&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;open&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;s&#34;&gt;&amp;#34;hello.txt&amp;#34;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;O_RDONLY&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;if&lt;/span&gt; &lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;1&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;char&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;[&lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;128&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;];&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;ssize_t&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;n&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;read&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;k&#34;&gt;sizeof&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;));&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;nf&#34;&gt;close&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;这里的 &lt;code&gt;open()&lt;/code&gt;、&lt;code&gt;read()&lt;/code&gt; 和 &lt;code&gt;close()&lt;/code&gt; 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。&lt;/p&gt;
+&lt;p&gt;需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。&lt;/p&gt;
+&lt;h3 id=&#34;12-用户空间与内核空间&#34;&gt;1.2 用户空间与内核空间&lt;/h3&gt;
+&lt;p&gt;现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。&lt;/p&gt;
+&lt;p&gt;以 x86 架构为例，通常涉及：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Ring 0：最高特权级，Linux 内核运行在这一层。&lt;/li&gt;
+&lt;li&gt;Ring 3：较低特权级，普通用户程序运行在这一层。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。&lt;/p&gt;
+&lt;p&gt;当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。&lt;/p&gt;
+&lt;p&gt;需要区分两个概念：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;特权级切换（Privilege Level Transition）&lt;/strong&gt;：CPU 从用户态进入内核态，或者反向返回。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;进程上下文切换（Context Switch）&lt;/strong&gt;：CPU 从一个进程切换到另一个进程。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;二者不是一回事。&lt;/p&gt;</description>
+    </item>
     <item>
       <title>FreeRTOS book 第一章：简介</title>
       <link>http://localhost:1313/posts/freertos1/</link>
       <pubDate>Mon, 16 Nov 2026 12:43:57 +0800</pubDate>
       <guid>http://localhost:1313/posts/freertos1/</guid>
-      <description>&lt;h1 id=&#34;mastering-the-freertos-real-time-kernel-第一章前言与嵌入式多任务系统&#34;&gt;Mastering the FreeRTOS Real Time Kernel 第一章：前言与嵌入式多任务系统&lt;/h1&gt;
-&lt;h1 id=&#34;一freertos-是什么&#34;&gt;一、FreeRTOS 是什么？&lt;/h1&gt;
+      <description>&lt;h1 id=&#34;一freertos-是什么&#34;&gt;一、FreeRTOS 是什么？&lt;/h1&gt;
 &lt;h2 id=&#34;11-freertos-的基本介绍&#34;&gt;1.1 FreeRTOS 的基本介绍&lt;/h2&gt;
 &lt;p&gt;FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。&lt;/p&gt;
 &lt;p&gt;它最初由 Richard Barry 于 2003 年左右开发，后来由 Amazon Web Services（AWS）接手维护。FreeRTOS 使用 MIT 开源许可证，既可以用于个人项目，也可以用于商业产品。&lt;/p&gt;

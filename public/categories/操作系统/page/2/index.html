@@ -196,6 +196,29 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
+    <h2 class="entry-hint-parent">MIT6.1810: Lab4 Trap
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、RISC-V assembly (easy) 先来看一下 user/call.asm：
+#include &#34;kernel/param.h&#34; #include &#34;kernel/types.h&#34; #include &#34;kernel/stat.h&#34; #include &#34;user/user.h&#34; int g(int x) { return x &#43; 3; } int f(int x) { return g(x); } void main(void) { printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); exit(0); } Q1: 哪些寄存器存储着函数的参数？例如，在 main 函数调用printf时，哪个寄存器保存着参数 13 ？
+根据RISC-V的Calling Convention，参数依次存放在a0, a1和a2中。
+Q2: main 函数的汇编代码中，函数f 的调用在哪里 ？函数g的调用在哪里？（提示：编译器可能会内联函数。）
+下面是call.c对应的汇编代码，可以看到其中并没有调用函数f和函数g，因为对这两个函数的调用都被编译器内联了。
+void main(void) { 24:	1141 addi	sp,sp,-16 26:	e406 sd	ra,8(sp) 28:	e022 sd	s0,0(sp) 2a:	0800 addi	s0,sp,16 printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); 2c:	4635 li	a2,13 2e:	45b1 li	a1,12 30:	00001517 auipc	a0,0x1 34:	8c050513 addi	a0,a0,-1856 # 8f0 &lt;malloc&#43;0xf2&gt; 38:	70e000ef jal	746 &lt;printf&gt; exit(0); 3c:	4501 li	a0,0 3e:	2ba000ef jal	2f8 &lt;exit&gt; Q3：printf 函数位于哪个地址？
+printf位于地址0x746处。
+Q4：main 函数中printf函数调用jarl 之后， 寄存器ra的值是多少？
+printf的返回值是成功打印输出等字符总数，如果出错则返回一个负数。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-01 10:27:29 +0800 CST'>November 1, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>575 words</span></footer>
+  <a class="entry-link" aria-label="post link to MIT6.1810: Lab4 Trap" href="http://localhost:1313/posts/xv6-lab4-trap/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
     <h2 class="entry-hint-parent">再探xv6: 异常控制流篇
     </h2>
   </header>

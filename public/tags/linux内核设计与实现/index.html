@@ -196,6 +196,64 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
+    <h2 class="entry-hint-parent">LKD阅读笔记-第五章-系统调用
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
+这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
+用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
+读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：
+安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
+这就是系统调用（System Call）。
+系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
+例如：
+#include &lt;fcntl.h&gt; #include &lt;unistd.h&gt; int main(void) { int fd = open(&#34;hello.txt&#34;, O_RDONLY); if (fd &lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
+需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
+1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
+以 x86 架构为例，通常涉及：
+Ring 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
+当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
+需要区分两个概念：
+特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-17 21:32:53 +0800 CST'>November 17, 2026</span>&nbsp;·&nbsp;<span>7 min</span>&nbsp;·&nbsp;<span>1422 words</span></footer>
+  <a class="entry-link" aria-label="post link to LKD阅读笔记-第五章-系统调用" href="http://localhost:1313/posts/lkd05/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">LKD阅读笔记-第四章-进程调度
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、进程调度：What &amp; Why？ 上一章介绍了进程管理，讨论了 Linux 如何创建、管理和销毁进程。本章进一步讨论一个核心问题：
+当系统中存在多个可运行进程，但 CPU 资源有限时，内核应该选择哪个进程运行？
+这就是进程调度（Process Scheduling）。
+进程调度器（Process Scheduler）是内核中负责分配处理器时间的子系统，它决定：
+哪个进程获得 CPU？ 进程什么时候获得 CPU？ 进程可以运行多长时间？ 什么时候应该暂停当前进程，让其他进程运行？ 调度器是多任务操作系统的基础。它通过合理分配 CPU 时间，使多个进程能够交替执行，让用户感觉多个程序似乎在同时运行。
+1.1 调度器的基本目标 假设一台单核计算机上存在三个进程：
+进程 类型 当前状态 A 文本编辑器 等待键盘输入 B 视频编码 正在计算 C 后台任务 等待运行 CPU 在同一时刻只能执行一个进程。
+如果 A 正在等待用户输入，继续让 A 占用 CPU 显然没有意义；此时应该让 B 或 C 运行。
+因此，调度器的一个基本原则是：
+只要系统中存在可运行进程，CPU 就应该尽可能保持忙碌。
+注意，这里有一个重要概念：Runnable（可运行）不等于 Running（正在运行）。
+一个进程可能处于以下两种情况：
+正在 CPU 上执行。 已经具备执行条件，只是在等待 CPU 资源。 而正在等待磁盘 I/O、键盘输入、网络数据或其他事件的进程，属于阻塞状态（Blocked），暂时不参与 CPU 调度。
+例如，一个进程执行 read()，但磁盘数据尚未准备好，它就可能进入睡眠状态。此时调度器应该选择其他可运行进程，而不是让它不断占用 CPU 检查数据是否到达。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-08 21:20:53 +0800 CST'>November 8, 2026</span>&nbsp;·&nbsp;<span>12 min</span>&nbsp;·&nbsp;<span>2409 words</span></footer>
+  <a class="entry-link" aria-label="post link to LKD阅读笔记-第四章-进程调度" href="http://localhost:1313/posts/lkd04/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
     <h2 class="entry-hint-parent">LKD阅读笔记-第三章-进程管理
     </h2>
   </header>
@@ -217,6 +275,54 @@ Linux 的进程描述符包含大量信息，常见字段如下：
 
 <span title='2026-11-06 21:07:12 +0800 CST'>November 6, 2026</span>&nbsp;·&nbsp;<span>6 min</span>&nbsp;·&nbsp;<span>1268 words</span></footer>
   <a class="entry-link" aria-label="post link to LKD阅读笔记-第三章-进程管理" href="http://localhost:1313/posts/lkd03/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">LKD阅读笔记-第二章-获取内核
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p> 参考书籍：Robert Love, Linux Kernel Development, Third Edition, Chapter 2: Getting Started with the Kernel。
+1. 本章概览 第一章介绍了 Linux 内核的历史、定位和整体设计，而第二章开始进入实际开发：如何获取内核源码、如何编译和安装内核，以及编写内核代码时需要遵循哪些特殊规则。
+本章主要回答三个问题：
+源码从哪里来？ 如何获取、管理和组织 Linux 内核源码？ 内核如何构建？ 如何配置、编译和安装一个 Linux 内核？ 内核代码有什么特殊之处？ 为什么内核开发不能完全按照普通 C 程序的方式进行？ 其中，第三个问题尤其重要。Linux 内核虽然主要使用 C 语言编写，但它并不是一个普通的 C 应用程序。它运行在特权环境中，直接管理硬件和内存，必须处理异步中断、多处理器并发以及严格的资源限制。
+2. 获取 Linux 内核源码 Linux 内核源码可以从官方网站获取：
+官方网站：https://www.kernel.org/ 官方 Git 仓库：https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git 官方提供两种主要获取方式：
+Tarball：完整源码压缩包。 Git：通过版本控制系统获取和管理源码。 2.1 使用 Git Linux 内核使用 Git 进行版本管理。Git 最初由 Linus Torvalds 创建，具有分布式版本控制的特点。
+相比下载压缩包，使用 Git 更适合长期阅读、修改和研究内核源码。
+获取 Linus 主线仓库：
+git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git cd linux 查看当前版本：
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-03 22:11:04 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>6 min</span>&nbsp;·&nbsp;<span>1207 words</span></footer>
+  <a class="entry-link" aria-label="post link to LKD阅读笔记-第二章-获取内核" href="http://localhost:1313/posts/lkd02/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">LKD阅读笔记-第一章-内核简介
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p> 参考书籍：Robert Love, Linux Kernel Development, 3rd Edition, Chapter 1: Introduction to the Linux Kernel
+1. 本章概览 第一章主要介绍 Linux 内核的历史背景、基本概念、设计特点以及开发社区。
+本章并不会深入某个具体的内核子系统，而是先回答几个基础问题：
+Unix 是如何诞生的？Linux 与 Unix 有什么关系？ Linux 是什么？Linux 内核与 Linux 操作系统有什么区别？ 内核究竟负责什么工作？ Linux 内核与传统 Unix 内核相比，有哪些设计特点？ Linux 内核如何进行版本发布和协作开发？ 理解这些背景，有助于我们在后续阅读 Linux 源码时建立整体认识。
+2. Unix 的历史 2.1 Unix 的诞生 Unix 最初诞生于 1969 年的贝尔实验室（Bell Labs），主要开发者是 Ken Thompson 和 Dennis Ritchie。
+Unix 的出现与一个更早的操作系统项目有关：Multics。
+Multics 是一个由多个研究机构共同参与的大型操作系统项目，目标是构建一个支持多用户、多任务的计算环境。但由于项目过于复杂，开发进展缓慢，最终贝尔实验室退出了该项目。
+Ken Thompson 等人希望拥有一个更加简单、实用的交互式操作系统，于是开始在一台 PDP-7 计算机上实现新的操作系统。这项工作逐渐演变成 Unix。
+Unix 发展过程中有几个重要节点：
+时间 事件 1969 Unix 在贝尔实验室诞生 1971 Unix 被移植到 PDP-11 1973 Unix 使用 C 语言重新实现 1977 Unix System III 发布 1982 AT&amp;T 发布 Unix System V 其中，1973 年是 Unix 历史上非常重要的一个节点：Unix 从汇编语言实现转向 C 语言实现。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-03 21:20:56 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>738 words</span></footer>
+  <a class="entry-link" aria-label="post link to LKD阅读笔记-第一章-内核简介" href="http://localhost:1313/posts/lkd01/"></a>
 </article>
     </main>
     

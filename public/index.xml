@@ -6,8 +6,112 @@
     <description>Recent content on Minghan的博客</description>
     <generator>Hugo</generator>
     <language>zh-CN</language>
-    <lastBuildDate>Mon, 16 Nov 2026 12:43:57 +0800</lastBuildDate>
+    <lastBuildDate>Mon, 23 Nov 2026 18:43:52 +0800</lastBuildDate>
     <atom:link href="http://localhost:1313/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Rust: 深入理解子进程与管道（Process &amp; Pipes）</title>
+      <link>http://localhost:1313/posts/oscamp-rust01/</link>
+      <pubDate>Mon, 23 Nov 2026 18:43:52 +0800</pubDate>
+      <guid>http://localhost:1313/posts/oscamp-rust01/</guid>
+      <description>&lt;p&gt;在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 &lt;code&gt;std::process::Command&lt;/code&gt; 和 &lt;code&gt;Stdio::piped()&lt;/code&gt;，将底层的 &lt;code&gt;fork()&lt;/code&gt;、&lt;code&gt;execve()&lt;/code&gt;、&lt;code&gt;pipe()&lt;/code&gt;、&lt;code&gt;dup2()&lt;/code&gt; 和 &lt;code&gt;waitpid()&lt;/code&gt; 封装成了类型安全、资源自动回收的接口。&lt;/p&gt;
+&lt;p&gt;本文将围绕一套经典的 Rust 进程与管道练习（涵盖 &lt;code&gt;run_command&lt;/code&gt;、&lt;code&gt;pipe_through_cat&lt;/code&gt;、&lt;code&gt;get_exit_code&lt;/code&gt;、&lt;code&gt;run_command_with_result&lt;/code&gt; 与 &lt;code&gt;pipe_through_grep&lt;/code&gt;），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。&lt;/p&gt;
+&lt;h2 id=&#34;一核心-os-原语与-rust-映射&#34;&gt;一、核心 OS 原语与 Rust 映射&lt;/h2&gt;
+&lt;p&gt;理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;进程创建：&lt;code&gt;Command::new()&lt;/code&gt; + &lt;code&gt;.spawn()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;fork()&lt;/code&gt; + &lt;code&gt;execve()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;fork()&lt;/code&gt; 复制当前进程上下文生成子进程；&lt;code&gt;execve()&lt;/code&gt; 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。&lt;/li&gt;
+&lt;li&gt;注意：&lt;code&gt;Command::new(program)&lt;/code&gt; 本身只是一个&lt;strong&gt;配置构建器（Builder）&lt;/strong&gt;，并不会立即创建进程；真正触发系统调用的是 &lt;code&gt;.spawn()&lt;/code&gt;、&lt;code&gt;.output()&lt;/code&gt; 或 &lt;code&gt;.status()&lt;/code&gt;。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;2&#34;&gt;
+&lt;li&gt;&lt;strong&gt;管道建立与重定向：&lt;code&gt;Stdio::piped()&lt;/code&gt; → &lt;code&gt;pipe()&lt;/code&gt; + &lt;code&gt;dup2()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;pipe()&lt;/code&gt; 创建一对文件描述符（读端 &lt;code&gt;fd[0]&lt;/code&gt; 与写端 &lt;code&gt;fd[1]&lt;/code&gt;）；在子进程 &lt;code&gt;execve()&lt;/code&gt; 之前，通过 &lt;code&gt;dup2()&lt;/code&gt; 将管道端重定向到子进程的标准输入（&lt;code&gt;stdin&lt;/code&gt;, fd 0）或标准输出（&lt;code&gt;stdout&lt;/code&gt;, fd 1）。&lt;/li&gt;
+&lt;li&gt;如果不显式指定 &lt;code&gt;.stdout(Stdio::piped())&lt;/code&gt;，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 &lt;code&gt;stdout&lt;/code&gt;，父进程无法在内存中捕获字节流。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;3&#34;&gt;
+&lt;li&gt;&lt;strong&gt;等待与回收：&lt;code&gt;.wait()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;waitpid()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;父进程需要通过 &lt;code&gt;waitpid()&lt;/code&gt; 等待子进程结束并回收退出状态，避免产生&lt;strong&gt;僵尸进程（Zombie Process）&lt;/strong&gt;。&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;ExitStatus::code()&lt;/code&gt; 提取的是正常退出时的退出码（通常为 &lt;code&gt;0..=255&lt;/code&gt;）；若进程被信号终止（如 &lt;code&gt;SIGKILL&lt;/code&gt;、&lt;code&gt;SIGPIPE&lt;/code&gt;），&lt;code&gt;.code()&lt;/code&gt; 会返回 &lt;code&gt;None&lt;/code&gt;。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;ol start=&#34;4&#34;&gt;
+&lt;li&gt;&lt;strong&gt;资源与生命周期管理：RAII 与 &lt;code&gt;drop()&lt;/code&gt; → &lt;code&gt;close()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;ul&gt;
+&lt;li&gt;文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 &lt;code&gt;drop&lt;/code&gt; 时关闭对应的文件描述符。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;双向管道中最经典的死锁/阻塞点&lt;/strong&gt;：父进程持有子进程 &lt;code&gt;stdin&lt;/code&gt; 的写端句柄。如果父进程写完数据后不及时 &lt;code&gt;drop(stdin)&lt;/code&gt;，写端一直保持打开状态，子进程（如 &lt;code&gt;cat&lt;/code&gt; 或 &lt;code&gt;grep&lt;/code&gt;）就会一直等待更多输入而无法收到 &lt;code&gt;EOF&lt;/code&gt;，从而卡死。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2 id=&#34;二五个练习场景拆解与实现要点&#34;&gt;二、五个练习场景拆解与实现要点&lt;/h2&gt;
+&lt;h3 id=&#34;1-基础命令执行与输出捕获run_command&#34;&gt;1. 基础命令执行与输出捕获：&lt;code&gt;run_command&lt;/code&gt;&lt;/h3&gt;
+&lt;p&gt;目标：运行命令并捕获其标准输出字符串。&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>LKD阅读笔记-第五章-系统调用</title>
+      <link>http://localhost:1313/posts/lkd05/</link>
+      <pubDate>Tue, 17 Nov 2026 21:32:53 +0800</pubDate>
+      <guid>http://localhost:1313/posts/lkd05/</guid>
+      <description>&lt;h2 id=&#34;一系统调用用户空间与内核空间的桥梁&#34;&gt;一、系统调用：用户空间与内核空间的桥梁&lt;/h2&gt;
+&lt;h3 id=&#34;11-为什么需要系统调用&#34;&gt;1.1 为什么需要系统调用？&lt;/h3&gt;
+&lt;p&gt;在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。&lt;/p&gt;
+&lt;p&gt;这种划分并不是简单的软件组织方式，而是一种重要的安全机制。&lt;/p&gt;
+&lt;p&gt;用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;读取磁盘文件，需要操作系统提供文件系统和块设备支持。&lt;/li&gt;
+&lt;li&gt;创建进程，需要操作系统分配资源并建立进程控制结构。&lt;/li&gt;
+&lt;li&gt;申请内存，需要操作系统管理虚拟地址空间和物理内存。&lt;/li&gt;
+&lt;li&gt;访问网络，需要操作系统提供网络协议栈和网卡驱动。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;如果允许用户程序直接执行这些操作，将会带来严重的问题：&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;安全性问题&lt;/strong&gt;：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;资源管理问题&lt;/strong&gt;：多个程序可能同时操作同一设备，导致资源冲突。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;系统稳定性问题&lt;/strong&gt;：用户程序中的错误可能直接破坏整个系统。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;抽象与兼容性问题&lt;/strong&gt;：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。&lt;/p&gt;
+&lt;p&gt;这就是系统调用（System Call）。&lt;/p&gt;
+&lt;p&gt;系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。&lt;/p&gt;
+&lt;p&gt;例如：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-c&#34; data-lang=&#34;c&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;fcntl.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;unistd.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;main&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;kt&#34;&gt;void&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;open&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;s&#34;&gt;&amp;#34;hello.txt&amp;#34;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;O_RDONLY&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;if&lt;/span&gt; &lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;1&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;char&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;[&lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;128&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;];&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;ssize_t&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;n&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;read&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;k&#34;&gt;sizeof&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;));&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;nf&#34;&gt;close&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;这里的 &lt;code&gt;open()&lt;/code&gt;、&lt;code&gt;read()&lt;/code&gt; 和 &lt;code&gt;close()&lt;/code&gt; 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。&lt;/p&gt;
+&lt;p&gt;需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。&lt;/p&gt;
+&lt;h3 id=&#34;12-用户空间与内核空间&#34;&gt;1.2 用户空间与内核空间&lt;/h3&gt;
+&lt;p&gt;现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。&lt;/p&gt;
+&lt;p&gt;以 x86 架构为例，通常涉及：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Ring 0：最高特权级，Linux 内核运行在这一层。&lt;/li&gt;
+&lt;li&gt;Ring 3：较低特权级，普通用户程序运行在这一层。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。&lt;/p&gt;
+&lt;p&gt;当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。&lt;/p&gt;
+&lt;p&gt;需要区分两个概念：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;特权级切换（Privilege Level Transition）&lt;/strong&gt;：CPU 从用户态进入内核态，或者反向返回。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;进程上下文切换（Context Switch）&lt;/strong&gt;：CPU 从一个进程切换到另一个进程。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;二者不是一回事。&lt;/p&gt;</description>
+    </item>
     <item>
       <title>FreeRTOS book 第一章：简介</title>
       <link>http://localhost:1313/posts/freertos1/</link>

@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto" data-theme="auto">
+
+<head><script src="/livereload.js?mindelay=10&amp;v=2&amp;port=1313&amp;path=livereload" data-no-instant defer></script><meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<meta name="robots" content="index, follow">
+<title>Rust: 深入理解子进程与管道（Process &amp; Pipes） | Minghan的博客</title>
+<meta name="keywords" content="进程, 管道">
+<meta name="description" content="在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。
+本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。
+一、核心 OS 原语与 Rust 映射
+理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：
+
+进程创建：Command::new() &#43; .spawn() / .output() / .status() → fork() &#43; execve()
+
+
+fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。
+注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。
+
+
+管道建立与重定向：Stdio::piped() → pipe() &#43; dup2()
+
+
+匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。
+pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。
+如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。
+
+
+等待与回收：.wait() / .output() / .status() → waitpid()
+
+
+父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。
+ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。
+
+
+资源与生命周期管理：RAII 与 drop() → close()
+
+
+文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。
+双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。
+
+二、五个练习场景拆解与实现要点
+1. 基础命令执行与输出捕获：run_command
+目标：运行命令并捕获其标准输出字符串。">
+<meta name="author" content="">
+<link rel="canonical" href="http://localhost:1313/posts/oscamp-rust01/">
+<link crossorigin="anonymous" href="/assets/css/stylesheet.f9490c4bd2e7d3fd9e21909b0bc528878329710db51c69d38b7057b37e889c1d.css" integrity="sha256-&#43;UkMS9Ln0/2eIZCbC8Uoh4MpcQ21HGnTi3BXs36InB0=" rel="preload stylesheet" as="style">
+<link rel="icon" href="http://localhost:1313/favicon.ico">
+<link rel="icon" type="image/png" sizes="16x16" href="http://localhost:1313/favicon-16x16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="http://localhost:1313/favicon-32x32.png">
+<link rel="apple-touch-icon" href="http://localhost:1313/apple-touch-icon.png">
+<link rel="mask-icon" href="http://localhost:1313/safari-pinned-tab.svg">
+<meta name="theme-color" content="#2e2e33">
+<meta name="msapplication-TileColor" content="#2e2e33">
+<link rel="alternate" hreflang="en" href="http://localhost:1313/posts/oscamp-rust01/">
+<noscript>
+    <style>
+        #theme-toggle,
+        .top-link {
+            display: none;
+        }
+
+    </style>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --theme: rgb(29, 30, 32);
+                --entry: rgb(46, 46, 51);
+                --primary: rgb(218, 218, 219);
+                --secondary: rgb(155, 156, 157);
+                --tertiary: rgb(65, 66, 68);
+                --content: rgb(196, 196, 197);
+                --code-block-bg: rgb(46, 46, 51);
+                --code-bg: rgb(55, 56, 62);
+                --border: rgb(51, 51, 51);
+                color-scheme: dark;
+            }
+
+            .list {
+                background: var(--theme);
+            }
+
+            .toc {
+                background: var(--entry);
+            }
+        }
+
+    </style>
+</noscript>
+<script>
+    if (localStorage.getItem("pref-theme") === "dark") {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else if (localStorage.getItem("pref-theme") === "light") {
+       document.querySelector("html").dataset.theme = 'light';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else {
+        document.querySelector("html").dataset.theme = 'light';
+    }
+
+</script>
+<link
+  rel="stylesheet"
+  href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css"
+>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/contrib/auto-render.min.js"></script>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement !== "function") {
+      console.error("KaTeX auto-render 加载失败");
+      return;
+    }
+
+    document.querySelectorAll(".post-content, .book-content").forEach(function (element) {
+      renderMathInElement(element, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  });
+</script>
+
+<meta property="og:url" content="http://localhost:1313/posts/oscamp-rust01/">
+  <meta property="og:site_name" content="Minghan的博客">
+  <meta property="og:title" content="Rust: 深入理解子进程与管道（Process & Pipes）">
+  <meta property="og:description" content="在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。
+本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。
+一、核心 OS 原语与 Rust 映射 理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：
+进程创建：Command::new() &#43; .spawn() / .output() / .status() → fork() &#43; execve() fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 管道建立与重定向：Stdio::piped() → pipe() &#43; dup2() 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 等待与回收：.wait() / .output() / .status() → waitpid() 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 资源与生命周期管理：RAII 与 drop() → close() 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="article">
+    <meta property="article:section" content="posts">
+    <meta property="article:published_time" content="2026-11-23T18:43:52+08:00">
+    <meta property="article:modified_time" content="2026-11-23T18:43:52+08:00">
+    <meta property="article:tag" content="进程">
+    <meta property="article:tag" content="管道">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Rust: 深入理解子进程与管道（Process & Pipes）">
+  <meta name="twitter:description" content="在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。
+本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。
+一、核心 OS 原语与 Rust 映射 理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：
+进程创建：Command::new() &#43; .spawn() / .output() / .status() → fork() &#43; execve() fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 管道建立与重定向：Stdio::piped() → pipe() &#43; dup2() 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 等待与回收：.wait() / .output() / .status() → waitpid() 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 资源与生命周期管理：RAII 与 drop() → close() 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。">
+
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position":  1 ,
+      "name": "Posts",
+      "item": "http://localhost:1313/posts/"
+    }, 
+    {
+      "@type": "ListItem",
+      "position":  2 ,
+      "name": "Rust: 深入理解子进程与管道（Process \u0026 Pipes）",
+      "item": "http://localhost:1313/posts/oscamp-rust01/"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Rust: 深入理解子进程与管道（Process \u0026 Pipes）",
+  "name": "Rust: 深入理解子进程与管道（Process \u0026 Pipes）",
+  "description": "在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。\n本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。\n一、核心 OS 原语与 Rust 映射 理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：\n进程创建：Command::new() + .spawn() / .output() / .status() → fork() + execve() fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 管道建立与重定向：Stdio::piped() → pipe() + dup2() 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 等待与回收：.wait() / .output() / .status() → waitpid() 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 资源与生命周期管理：RAII 与 drop() → close() 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。\n",
+  "keywords": [
+    "进程", "管道"
+  ],
+  "articleBody": "在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。\n本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。\n一、核心 OS 原语与 Rust 映射 理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：\n进程创建：Command::new() + .spawn() / .output() / .status() → fork() + execve() fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 管道建立与重定向：Stdio::piped() → pipe() + dup2() 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 等待与回收：.wait() / .output() / .status() → waitpid() 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 资源与生命周期管理：RAII 与 drop() → close() 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。\n关键点：配置 .stdout(Stdio::piped())，调用 .output() 等待子进程结束并收集 Output { status, stdout, stderr }，再通过 String::from_utf8 将 Vec 转为 String。 补充细节：.output() 会同时收集 stdout 和 stderr（默认 stderr 继承父进程，除非也设为 Stdio::piped() 或 Stdio::null()）。 pub fn run_command(program: \u0026str, args: \u0026[\u0026str]) -\u003e String { // TODO: Use Command::new to create process // TODO: Set stdout to Stdio::piped() // TODO: Execute with .output() and get output // TODO: Convert stdout to String and return let output = Command::new(program) .args(args) .stdout(Stdio::piped()) .output() .expect(\"failed to execute process\"); String::from_utf8(output.stdout) .expect(\"child process produced invalid UTF-8\") } 2. 双向管道与 EOF 信号：pipe_through_cat 目标：通过管道向 cat 写入数据，再读取它的标准输出。\n关键点： 同时设置 .stdin(Stdio::piped()) 和 .stdout(Stdio::piped())，使用 .spawn() 启动子进程。 通过 child.stdin.take() 取出写端所有权，写入字节后**立刻 drop(stdin)** 关闭写端，向 cat 发送 EOF。 读取 child.stdout 全部内容后调用 child.wait() 回收子进程。 pub fn pipe_through_cat(input: \u0026str) -\u003e String { // TODO: Create \"cat\" command, set stdin and stdout to piped // TODO: Spawn process // TODO: Write input to child process stdin // TODO: Drop stdin to close pipe (otherwise cat won't exit) // TODO: Read output from child process stdout // 通过spawn()获取子进程句柄 let mut child = Command::new(\"cat\") .stdin(Stdio::piped()) .stdout(Stdio::piped()) .spawn() .expect(\"failed to spawn cat process\"); // stdin.take() 获取子进程管道输入的句柄 if let Some(mut stdin) = child.stdin.take() { stdin .write_all(input.as_bytes()) .expect(\"failed to write to child stdin\"); drop(stdin); } // stdout.take() 获取子进程管道输出的句柄 let mut output = String::new(); if let Some(mut stdout) = child.stdout.take() { stdout .read_to_string(\u0026mut output) .expect(\"failed to read from child stdout\"); } // 等待子进程结束 child.wait().expect(\"failed to wait for child process\"); output } 进阶提示：当输入数据量较大、可能超过内核管道缓冲区容量时，若父进程先死等子进程退出再读 stdout，或子进程写满 stdout 缓冲区阻塞，可能发生互相等待；按“先写完并关闭 stdin → 再读完 stdout → 最后 wait()”的顺序能避开最常见的单向阻塞。 3. 退出状态码获取：get_exit_code 目标：通过 sh -c {command} 执行 shell 语句并返回退出码。\n关键点：使用 .status() 只需获取 ExitStatus，无需在内存中缓冲大量输出；调用 status.code().unwrap_or(-1) 处理被信号终止返回 None 的情况。 安全与边界补充：在真实业务中，直接把拼接后的字符串传给 sh -c 存在 shell 注入风险；如果不需要 shell 语法（如管道、通配符、环境变量展开），应优先直接 Command::new(prog).args(args)。 pub fn get_exit_code(command: \u0026str) -\u003e i32 { // TODO: Use Command::new(\"sh\").args([\"-c\", command]) // TODO: Execute and get status // TODO: Return exit code let st = Command::new(\"sh\") .args([\"-c\", command]) .status() .expect(\"failed to execute shell command\"); st.code().unwrap_or(-1) } 4. 规范的错误处理传播：run_command_with_result 目标：替代 .expect()，将进程启动失败、I/O 错误或非 UTF-8 输出统一转换为 io::Result。\n关键点： .output()? 直接向上传播 std::io::Error（例如命令不存在时的 NotFound、权限不足时的 PermissionDenied）。 String::from_utf8(output.stdout) 失败时返回 FromUtf8Error，通过 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)) 统一归入 io::Error。 pub fn run_command_with_result(program: \u0026str, args: \u0026[\u0026str]) -\u003e io::Result\u003cString\u003e { // TODO: Use Command::new to create process // TODO: Set stdout to Stdio::piped() // TODO: Execute with .output() and handle Result // TODO: Convert stdout to String with from_utf8, mapping errors to io::Error let output = Command::new(program) .args(args) .stdout(Stdio::piped()) .output()?; // 处理错误的方法 String::from_utf8(output.stdout) .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)) } 5. 多行流式交互与过滤：pipe_through_grep 目标：向 grep 逐行输入文本，按行读取过滤结果并拼接返回。\n关键点：\n写端使用 writeln!(stdin, \"{line}\") 逐行写入，写完后 drop(stdin) 关闭写端，触发 grep 结束读循环并输出匹配结果。\n读端用 BufReader::new(stdout) 配合 .lines() 按行迭代，再通过 writeln!(result, \"{matched}\") 重建带换行的结果字符串，最后 c.wait() 回收进程。\n补充细节：在 grep 的测试场景中，若没有任何行匹配，系统 grep 通常以退出码 1 结束，这在 Unix 语义中表示“未找到匹配”而非程序崩溃；c.wait() 仍会正常返回 Ok(ExitStatus)。\npub fn pipe_through_grep(pattern: \u0026str, input: \u0026str) -\u003e String { // TODO: Create \"grep\" command with pattern, set stdin and stdout to piped // TODO: Spawn process // TODO: Write input lines to child stdin // TODO: Drop stdin to close pipe // TODO: Read output from child stdout line by line // TODO: Collect and return matching lines let mut c = Command::new(\"grep\") .arg(pattern) .stdin(Stdio::piped()) .stdout(Stdio::piped()) .spawn() .expect(\"failed to spawn grep process\"); if let Some(mut stdin) = c.stdin.take() { for line in input.lines() { writeln!(stdin, \"{line}\").expect(\"failed to write line to grep stdin\"); } // 显式关闭写端，向 grep 发送 EOF drop(stdin); } let mut result = String::new(); if let Some(stdout) = c.stdout.take() { let reader = BufReader::new(stdout); for line in reader.lines() { let matched = line.expect(\"failed to read line from grep stdout\"); let _ = writeln!(result, \"{matched}\"); } } c.wait().expect(\"failed to wait for grep process\"); result } 三、实践中的工程补充建议 在把这类管道代码带入更复杂的真实项目时，还有几个值得留意的工程细节：\n区分 stdout 与 stderr：外部工具报错常写往 stderr。排查失败原因时，建议同时捕获 stderr 或在错误日志中附带退出状态与 stderr 内容，而不是只看 stdout。 注意 SIGPIPE：当子进程提前退出（例如 grep 遇到某些标志或提前关闭读端），父进程继续向 stdin 写入可能会触发 BrokenPipe（io::ErrorKind::BrokenPipe）。显式处理 Write 错误能避免程序意外 panic。 控制缓冲区与并发读写：若未来需要同时向子进程持续写入大量数据并流式读取输出，单线程“先全写完再全读”可能受限于管道缓冲区大小，通常需要结合多线程或异步 I/O（如 tokio::process::Command）拆分读写。 ",
+  "wordCount" : "689",
+  "inLanguage": "en",
+  "datePublished": "2026-11-23T18:43:52+08:00",
+  "dateModified": "2026-11-23T18:43:52+08:00",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "http://localhost:1313/posts/oscamp-rust01/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "Minghan的博客",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "http://localhost:1313/favicon.ico"
+    }
+  }
+}
+</script>
+</head>
+<body id="top">
+    <header class="header">
+    <nav class="header-nav">
+        <div class="logo">
+            <a href="http://localhost:1313/" accesskey="h" title="Minghan的博客 (Alt + H)">Minghan的博客</a>
+            <div class="logo-switches">
+                <button id="theme-toggle" class="theme-toggle" accesskey="t" title="(Alt + T)" aria-label="Toggle theme">
+                    <svg class="moon" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                    <svg class="sun" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="5"></circle>
+                        <line x1="12" y1="1" x2="12" y2="3"></line>
+                        <line x1="12" y1="21" x2="12" y2="23"></line>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                        <line x1="1" y1="12" x2="3" y2="12"></line>
+                        <line x1="21" y1="12" x2="23" y2="12"></line>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <ul id="menu" class="menu">
+            <li>
+                <a href="http://localhost:1313/posts/" title="文章">
+                    <span>文章</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/archives/" title="归档">
+                    <span>归档</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/categories/" title="分类">
+                    <span>分类</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/tags/" title="标签">
+                    <span>标签</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/moments/" title="随记">
+                    <span>随记</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/photos/" title="照片墙">
+                    <span>照片墙</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/books/" title="阅读">
+                    <span>阅读</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/about/" title="关于">
+                    <span>关于</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+</header>
+<main class="main">
+
+<article class="post-single">
+  <header class="post-header">
+    <nav class="breadcrumbs" role="navigation" aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+                <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <a href="/posts/">Posts</a>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+        <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+</nav>
+    <h1 class="post-title entry-hint-parent">
+      Rust: 深入理解子进程与管道（Process &amp; Pipes）
+    </h1>
+    <div class="post-meta">
+
+<span title='2026-11-23 18:43:52 +0800 CST'>November 23, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>689 words</span>
+
+</div>
+  </header> <details class="toc"  open>
+    <summary accesskey="c" title="(Alt + C)">
+        <span class="title">Table of Contents</span>
+    </summary>
+
+    <div class="inner"><ul>
+            <li>
+                <a href="#%e4%b8%80%e6%a0%b8%e5%bf%83-os-%e5%8e%9f%e8%af%ad%e4%b8%8e-rust-%e6%98%a0%e5%b0%84" aria-label="一、核心 OS 原语与 Rust 映射">一、核心 OS 原语与 Rust 映射</a></li>
+            <li>
+                <a href="#%e4%ba%8c%e4%ba%94%e4%b8%aa%e7%bb%83%e4%b9%a0%e5%9c%ba%e6%99%af%e6%8b%86%e8%a7%a3%e4%b8%8e%e5%ae%9e%e7%8e%b0%e8%a6%81%e7%82%b9" aria-label="二、五个练习场景拆解与实现要点">二、五个练习场景拆解与实现要点</a><ul>
+                    
+            <li>
+                <a href="#1-%e5%9f%ba%e7%a1%80%e5%91%bd%e4%bb%a4%e6%89%a7%e8%a1%8c%e4%b8%8e%e8%be%93%e5%87%ba%e6%8d%95%e8%8e%b7run_command" aria-label="1. 基础命令执行与输出捕获：run_command">1. 基础命令执行与输出捕获：run_command</a></li>
+            <li>
+                <a href="#2-%e5%8f%8c%e5%90%91%e7%ae%a1%e9%81%93%e4%b8%8e-eof-%e4%bf%a1%e5%8f%b7pipe_through_cat" aria-label="2. 双向管道与 EOF 信号：pipe_through_cat">2. 双向管道与 EOF 信号：pipe_through_cat</a></li>
+            <li>
+                <a href="#3-%e9%80%80%e5%87%ba%e7%8a%b6%e6%80%81%e7%a0%81%e8%8e%b7%e5%8f%96get_exit_code" aria-label="3. 退出状态码获取：get_exit_code">3. 退出状态码获取：get_exit_code</a></li>
+            <li>
+                <a href="#4-%e8%a7%84%e8%8c%83%e7%9a%84%e9%94%99%e8%af%af%e5%a4%84%e7%90%86%e4%bc%a0%e6%92%adrun_command_with_result" aria-label="4. 规范的错误处理传播：run_command_with_result">4. 规范的错误处理传播：run_command_with_result</a></li>
+            <li>
+                <a href="#5-%e5%a4%9a%e8%a1%8c%e6%b5%81%e5%bc%8f%e4%ba%a4%e4%ba%92%e4%b8%8e%e8%bf%87%e6%bb%a4pipe_through_grep" aria-label="5. 多行流式交互与过滤：pipe_through_grep">5. 多行流式交互与过滤：pipe_through_grep</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%89%e5%ae%9e%e8%b7%b5%e4%b8%ad%e7%9a%84%e5%b7%a5%e7%a8%8b%e8%a1%a5%e5%85%85%e5%bb%ba%e8%ae%ae" aria-label="三、实践中的工程补充建议">三、实践中的工程补充建议</a>
+            </li>
+        </ul>
+    </div>
+</details>
+
+  <div class="post-content md-content"><p>在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 <code>std::process::Command</code> 和 <code>Stdio::piped()</code>，将底层的 <code>fork()</code>、<code>execve()</code>、<code>pipe()</code>、<code>dup2()</code> 和 <code>waitpid()</code> 封装成了类型安全、资源自动回收的接口。</p>
+<p>本文将围绕一套经典的 Rust 进程与管道练习（涵盖 <code>run_command</code>、<code>pipe_through_cat</code>、<code>get_exit_code</code>、<code>run_command_with_result</code> 与 <code>pipe_through_grep</code>），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。</p>
+<h2 id="一核心-os-原语与-rust-映射">一、核心 OS 原语与 Rust 映射<a hidden class="anchor" aria-hidden="true" href="#一核心-os-原语与-rust-映射">#</a></h2>
+<p>理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：</p>
+<ol>
+<li><strong>进程创建：<code>Command::new()</code> + <code>.spawn()</code> / <code>.output()</code> / <code>.status()</code> → <code>fork()</code> + <code>execve()</code></strong></li>
+</ol>
+<ul>
+<li><code>fork()</code> 复制当前进程上下文生成子进程；<code>execve()</code> 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。</li>
+<li>注意：<code>Command::new(program)</code> 本身只是一个<strong>配置构建器（Builder）</strong>，并不会立即创建进程；真正触发系统调用的是 <code>.spawn()</code>、<code>.output()</code> 或 <code>.status()</code>。</li>
+</ul>
+<ol start="2">
+<li><strong>管道建立与重定向：<code>Stdio::piped()</code> → <code>pipe()</code> + <code>dup2()</code></strong></li>
+</ol>
+<ul>
+<li>匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。</li>
+<li><code>pipe()</code> 创建一对文件描述符（读端 <code>fd[0]</code> 与写端 <code>fd[1]</code>）；在子进程 <code>execve()</code> 之前，通过 <code>dup2()</code> 将管道端重定向到子进程的标准输入（<code>stdin</code>, fd 0）或标准输出（<code>stdout</code>, fd 1）。</li>
+<li>如果不显式指定 <code>.stdout(Stdio::piped())</code>，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 <code>stdout</code>，父进程无法在内存中捕获字节流。</li>
+</ul>
+<ol start="3">
+<li><strong>等待与回收：<code>.wait()</code> / <code>.output()</code> / <code>.status()</code> → <code>waitpid()</code></strong></li>
+</ol>
+<ul>
+<li>父进程需要通过 <code>waitpid()</code> 等待子进程结束并回收退出状态，避免产生<strong>僵尸进程（Zombie Process）</strong>。</li>
+<li><code>ExitStatus::code()</code> 提取的是正常退出时的退出码（通常为 <code>0..=255</code>）；若进程被信号终止（如 <code>SIGKILL</code>、<code>SIGPIPE</code>），<code>.code()</code> 会返回 <code>None</code>。</li>
+</ul>
+<ol start="4">
+<li><strong>资源与生命周期管理：RAII 与 <code>drop()</code> → <code>close()</code></strong></li>
+</ol>
+<ul>
+<li>文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 <code>drop</code> 时关闭对应的文件描述符。</li>
+<li><strong>双向管道中最经典的死锁/阻塞点</strong>：父进程持有子进程 <code>stdin</code> 的写端句柄。如果父进程写完数据后不及时 <code>drop(stdin)</code>，写端一直保持打开状态，子进程（如 <code>cat</code> 或 <code>grep</code>）就会一直等待更多输入而无法收到 <code>EOF</code>，从而卡死。</li>
+</ul>
+<h2 id="二五个练习场景拆解与实现要点">二、五个练习场景拆解与实现要点<a hidden class="anchor" aria-hidden="true" href="#二五个练习场景拆解与实现要点">#</a></h2>
+<h3 id="1-基础命令执行与输出捕获run_command">1. 基础命令执行与输出捕获：<code>run_command</code><a hidden class="anchor" aria-hidden="true" href="#1-基础命令执行与输出捕获run_command">#</a></h3>
+<p>目标：运行命令并捕获其标准输出字符串。</p>
+<ul>
+<li><strong>关键点</strong>：配置 <code>.stdout(Stdio::piped())</code>，调用 <code>.output()</code> 等待子进程结束并收集 <code>Output { status, stdout, stderr }</code>，再通过 <code>String::from_utf8</code> 将 <code>Vec&lt;u8&gt;</code> 转为 <code>String</code>。</li>
+<li><strong>补充细节</strong>：<code>.output()</code> 会同时收集 <code>stdout</code> 和 <code>stderr</code>（默认 <code>stderr</code> 继承父进程，除非也设为 <code>Stdio::piped()</code> 或 <code>Stdio::null()</code>）。</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">run_command</span><span class="p">(</span><span class="n">program</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">args</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="kt">str</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="nb">String</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Use Command::new to create process
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Set stdout to Stdio::piped()
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Execute with .output() and get output 
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Convert stdout to String and return 
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">output</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Command</span>::<span class="n">new</span><span class="p">(</span><span class="n">program</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">args</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">stdout</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w"> 
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">output</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to execute process&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="nb">String</span>::<span class="n">from_utf8</span><span class="p">(</span><span class="n">output</span><span class="p">.</span><span class="n">stdout</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;child process produced invalid UTF-8&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h3 id="2-双向管道与-eof-信号pipe_through_cat">2. 双向管道与 EOF 信号：<code>pipe_through_cat</code><a hidden class="anchor" aria-hidden="true" href="#2-双向管道与-eof-信号pipe_through_cat">#</a></h3>
+<p>目标：通过管道向 <code>cat</code> 写入数据，再读取它的标准输出。</p>
+<ul>
+<li><strong>关键点</strong>：</li>
+</ul>
+<ol>
+<li>同时设置 <code>.stdin(Stdio::piped())</code> 和 <code>.stdout(Stdio::piped())</code>，使用 <code>.spawn()</code> 启动子进程。</li>
+<li>通过 <code>child.stdin.take()</code> 取出写端所有权，写入字节后**立刻 <code>drop(stdin)**</code> 关闭写端，向 <code>cat</code> 发送 <code>EOF</code>。</li>
+<li>读取 <code>child.stdout</code> 全部内容后调用 <code>child.wait()</code> 回收子进程。</li>
+</ol>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">pipe_through_cat</span><span class="p">(</span><span class="n">input</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nb">String</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Create &#34;cat&#34; command, set stdin and stdout to piped
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Spawn process
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Write input to child process stdin
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Drop stdin to close pipe (otherwise cat won&#39;t exit)
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Read output from child process stdout
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// 通过spawn()获取子进程句柄
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">child</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Command</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;cat&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">stdin</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">stdout</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">spawn</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to spawn cat process&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// stdin.take() 获取子进程管道输入的句柄
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="k">mut</span><span class="w"> </span><span class="n">stdin</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">child</span><span class="p">.</span><span class="n">stdin</span><span class="p">.</span><span class="n">take</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">stdin</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">write_all</span><span class="p">(</span><span class="n">input</span><span class="p">.</span><span class="n">as_bytes</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to write to child stdin&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="nb">drop</span><span class="p">(</span><span class="n">stdin</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// stdout.take() 获取子进程管道输出的句柄
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">output</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">String</span>::<span class="n">new</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="k">mut</span><span class="w"> </span><span class="n">stdout</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">child</span><span class="p">.</span><span class="n">stdout</span><span class="p">.</span><span class="n">take</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">stdout</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">read_to_string</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="n">output</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to read from child stdout&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// 等待子进程结束
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">child</span><span class="p">.</span><span class="n">wait</span><span class="p">().</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to wait for child process&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">output</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><ul>
+<li><strong>进阶提示</strong>：当输入数据量较大、可能超过内核管道缓冲区容量时，若父进程先死等子进程退出再读 <code>stdout</code>，或子进程写满 <code>stdout</code> 缓冲区阻塞，可能发生互相等待；按“先写完并关闭 <code>stdin</code> → 再读完 <code>stdout</code> → 最后 <code>wait()</code>”的顺序能避开最常见的单向阻塞。</li>
+</ul>
+<h3 id="3-退出状态码获取get_exit_code">3. 退出状态码获取：<code>get_exit_code</code><a hidden class="anchor" aria-hidden="true" href="#3-退出状态码获取get_exit_code">#</a></h3>
+<p>目标：通过 <code>sh -c {command}</code> 执行 shell 语句并返回退出码。</p>
+<ul>
+<li><strong>关键点</strong>：使用 <code>.status()</code> 只需获取 <code>ExitStatus</code>，无需在内存中缓冲大量输出；调用 <code>status.code().unwrap_or(-1)</code> 处理被信号终止返回 <code>None</code> 的情况。</li>
+<li><strong>安全与边界补充</strong>：在真实业务中，直接把拼接后的字符串传给 <code>sh -c</code> 存在 shell 注入风险；如果不需要 shell 语法（如管道、通配符、环境变量展开），应优先直接 <code>Command::new(prog).args(args)</code>。</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">get_exit_code</span><span class="p">(</span><span class="n">command</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">i32</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Use Command::new(&#34;sh&#34;).args([&#34;-c&#34;, command])
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Execute and get status
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Return exit code
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">st</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Command</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;sh&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">args</span><span class="p">([</span><span class="s">&#34;-c&#34;</span><span class="p">,</span><span class="w"> </span><span class="n">command</span><span class="p">])</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">status</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to execute shell command&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">st</span><span class="p">.</span><span class="n">code</span><span class="p">().</span><span class="n">unwrap_or</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h3 id="4-规范的错误处理传播run_command_with_result">4. 规范的错误处理传播：<code>run_command_with_result</code><a hidden class="anchor" aria-hidden="true" href="#4-规范的错误处理传播run_command_with_result">#</a></h3>
+<p>目标：替代 <code>.expect()</code>，将进程启动失败、I/O 错误或非 UTF-8 输出统一转换为 <code>io::Result&lt;String&gt;</code>。</p>
+<ul>
+<li><strong>关键点</strong>：</li>
+<li><code>.output()?</code> 直接向上传播 <code>std::io::Error</code>（例如命令不存在时的 <code>NotFound</code>、权限不足时的 <code>PermissionDenied</code>）。</li>
+<li><code>String::from_utf8(output.stdout)</code> 失败时返回 <code>FromUtf8Error</code>，通过 <code>.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))</code> 统一归入 <code>io::Error</code>。</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">run_command_with_result</span><span class="p">(</span><span class="n">program</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">args</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="o">&amp;</span><span class="kt">str</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="nc">io</span>::<span class="nb">Result</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Use Command::new to create process
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Set stdout to Stdio::piped()
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Execute with .output() and handle Result
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Convert stdout to String with from_utf8, mapping errors to io::Error
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">output</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Command</span>::<span class="n">new</span><span class="p">(</span><span class="n">program</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">args</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">stdout</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">output</span><span class="p">()</span><span class="o">?</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// 处理错误的方法
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="nb">String</span>::<span class="n">from_utf8</span><span class="p">(</span><span class="n">output</span><span class="p">.</span><span class="n">stdout</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">.</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">io</span>::<span class="n">Error</span>::<span class="n">new</span><span class="p">(</span><span class="n">io</span>::<span class="n">ErrorKind</span>::<span class="n">InvalidData</span><span class="p">,</span><span class="w"> </span><span class="n">e</span><span class="p">))</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h3 id="5-多行流式交互与过滤pipe_through_grep">5. 多行流式交互与过滤：<code>pipe_through_grep</code><a hidden class="anchor" aria-hidden="true" href="#5-多行流式交互与过滤pipe_through_grep">#</a></h3>
+<p>目标：向 <code>grep &lt;pattern&gt;</code> 逐行输入文本，按行读取过滤结果并拼接返回。</p>
+<ul>
+<li>
+<p><strong>关键点</strong>：</p>
+</li>
+<li>
+<p>写端使用 <code>writeln!(stdin, &quot;{line}&quot;)</code> 逐行写入，写完后 <code>drop(stdin)</code> 关闭写端，触发 <code>grep</code> 结束读循环并输出匹配结果。</p>
+</li>
+<li>
+<p>读端用 <code>BufReader::new(stdout)</code> 配合 <code>.lines()</code> 按行迭代，再通过 <code>writeln!(result, &quot;{matched}&quot;)</code> 重建带换行的结果字符串，最后 <code>c.wait()</code> 回收进程。</p>
+</li>
+<li>
+<p><strong>补充细节</strong>：在 <code>grep</code> 的测试场景中，若没有任何行匹配，系统 <code>grep</code> 通常以退出码 <code>1</code> 结束，这在 Unix 语义中表示“未找到匹配”而非程序崩溃；<code>c.wait()</code> 仍会正常返回 <code>Ok(ExitStatus)</code>。</p>
+</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">pipe_through_grep</span><span class="p">(</span><span class="n">pattern</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">input</span>: <span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nb">String</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Create &#34;grep&#34; command with pattern, set stdin and stdout to piped
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Spawn process
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Write input lines to child stdin
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Drop stdin to close pipe
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Read output from child stdout line by line
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="c1">// TODO: Collect and return matching lines
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">c</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Command</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;grep&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">arg</span><span class="p">(</span><span class="n">pattern</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">stdin</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">stdout</span><span class="p">(</span><span class="n">Stdio</span>::<span class="n">piped</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">spawn</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to spawn grep process&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="k">mut</span><span class="w"> </span><span class="n">stdin</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">c</span><span class="p">.</span><span class="n">stdin</span><span class="p">.</span><span class="n">take</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="n">line</span><span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="n">input</span><span class="p">.</span><span class="n">lines</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="fm">writeln!</span><span class="p">(</span><span class="n">stdin</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;{line}&#34;</span><span class="p">).</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to write line to grep stdin&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// 显式关闭写端，向 grep 发送 EOF
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="nb">drop</span><span class="p">(</span><span class="n">stdin</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">String</span>::<span class="n">new</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">stdout</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">c</span><span class="p">.</span><span class="n">stdout</span><span class="p">.</span><span class="n">take</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">reader</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">BufReader</span>::<span class="n">new</span><span class="p">(</span><span class="n">stdout</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="n">line</span><span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="n">reader</span><span class="p">.</span><span class="n">lines</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">matched</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">line</span><span class="p">.</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to read line from grep stdout&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="fm">writeln!</span><span class="p">(</span><span class="n">result</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;{matched}&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">c</span><span class="p">.</span><span class="n">wait</span><span class="p">().</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;failed to wait for grep process&#34;</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">result</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h2 id="三实践中的工程补充建议">三、实践中的工程补充建议<a hidden class="anchor" aria-hidden="true" href="#三实践中的工程补充建议">#</a></h2>
+<p>在把这类管道代码带入更复杂的真实项目时，还有几个值得留意的工程细节：</p>
+<ul>
+<li><strong>区分 <code>stdout</code> 与 <code>stderr</code></strong>：外部工具报错常写往 <code>stderr</code>。排查失败原因时，建议同时捕获 <code>stderr</code> 或在错误日志中附带退出状态与 <code>stderr</code> 内容，而不是只看 <code>stdout</code>。</li>
+<li><strong>注意 <code>SIGPIPE</code></strong>：当子进程提前退出（例如 <code>grep</code> 遇到某些标志或提前关闭读端），父进程继续向 <code>stdin</code> 写入可能会触发 <code>BrokenPipe</code>（<code>io::ErrorKind::BrokenPipe</code>）。显式处理 <code>Write</code> 错误能避免程序意外 panic。</li>
+<li><strong>控制缓冲区与并发读写</strong>：若未来需要同时向子进程持续写入大量数据并流式读取输出，单线程“先全写完再全读”可能受限于管道缓冲区大小，通常需要结合多线程或异步 I/O（如 <code>tokio::process::Command</code>）拆分读写。</li>
+</ul>
+
+
+  </div>
+
+  <footer class="post-footer">
+    <ul class="post-tags">
+      <li><a href="http://localhost:1313/tags/%E8%BF%9B%E7%A8%8B/">进程</a></li>
+      <li><a href="http://localhost:1313/tags/%E7%AE%A1%E9%81%93/">管道</a></li>
+    </ul>
+<nav class="paginav">
+  <a class="next" href="http://localhost:1313/posts/lkd05/">
+    <span class="title">Next »</span>
+    <span>LKD阅读笔记-第五章-系统调用</span>
+  </a>
+</nav>
+
+  </footer>
+</article>
+    </main>
+    
+<footer class="footer">
+        <span>&copy; 2026 <a href="http://localhost:1313/">Minghan的博客</a></span> · 
+
+    
+    
+    <span>
+        Powered by
+        <a href="https://gohugo.io/?utm_source=papermod" rel="noopener" target="_blank">Hugo</a> &
+        <a href="https://github.com/adityatelange/hugo-PaperMod/" rel="noopener" target="_blank">PaperMod</a>
+    </span>
+</footer>
+<a href="#top" id="top-link" class="top-link hidden" aria-label="go to top" title="Go to Top (Alt + G)" accesskey="g">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevrons-up">
+        <polyline points="17 11 12 6 7 11"></polyline>
+        <polyline points="17 18 12 13 7 18"></polyline>
+    </svg>
+</a><script src="/js/toc-scrollspy.js" defer></script>
+
+<script>
+    let menu = document.getElementById('menu');
+    if (menu) {
+        
+        const scrollPosition = localStorage.getItem("menu-scroll-position");
+        if (scrollPosition) {
+            menu.scrollLeft = parseInt(scrollPosition, 10);
+        }
+        
+        menu.onscroll = function () {
+            localStorage.setItem("menu-scroll-position", menu.scrollLeft);
+        }
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener("click", function (e) {
+            e.preventDefault();
+            var id = this.getAttribute("href").substr(1);
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView({
+                    behavior: "smooth"
+                });
+            } else {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView();
+            }
+            if (id === "top") {
+                history.replaceState(null, null, " ");
+            } else {
+                history.pushState(null, null, `#${id}`);
+            }
+        });
+    });
+
+</script>
+<script>
+    var toplink = document.getElementById("top-link");
+    window.onscroll = function () {
+        const scrollThreshold = window.innerHeight;
+        if (document.body.scrollTop > scrollThreshold || document.documentElement.scrollTop > scrollThreshold) {
+            toplink.classList.remove("hidden");
+        } else {
+            toplink.classList.add("hidden");
+        }
+    };
+
+</script>
+<script>
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        const html = document.querySelector("html");
+        if (html.dataset.theme === "dark") {
+            html.dataset.theme = 'light';
+            localStorage.setItem("pref-theme", 'light');
+        } else {
+            html.dataset.theme = 'dark';
+            localStorage.setItem("pref-theme", 'dark');
+        }
+    })
+
+</script>
+<script>
+    document.querySelectorAll('pre > code').forEach((codeblock) => {
+        const container = codeblock.parentNode.parentNode;
+
+        const copybutton = document.createElement('button');
+        copybutton.classList.add('copy-code');
+        copybutton.innerHTML = 'copy';
+
+        function copyingDone() {
+            copybutton.innerHTML = 'copied!';
+            setTimeout(() => {
+                copybutton.innerHTML = 'copy';
+            }, 2000);
+        }
+
+        copybutton.addEventListener('click', (cb) => {
+            if ('clipboard' in navigator) {
+                navigator.clipboard.writeText(codeblock.textContent);
+                copyingDone();
+                return;
+            }
+
+            const range = document.createRange();
+            range.selectNodeContents(codeblock);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            try {
+                document.execCommand('copy');
+                copyingDone();
+            } catch (e) { };
+            selection.removeRange(range);
+        });
+
+        if (container.classList.contains("highlight")) {
+            container.appendChild(copybutton);
+        } else if (container.parentNode.firstChild == container) {
+            
+        } else if (codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName == "TABLE") {
+            
+            codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(copybutton);
+        } else {
+            
+            codeblock.parentNode.appendChild(copybutton);
+        }
+    });
+</script>
+</body>
+
+</html>

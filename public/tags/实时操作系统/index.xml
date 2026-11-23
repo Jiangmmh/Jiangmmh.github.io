@@ -13,8 +13,7 @@
       <link>http://localhost:1313/posts/freertos1/</link>
       <pubDate>Mon, 16 Nov 2026 12:43:57 +0800</pubDate>
       <guid>http://localhost:1313/posts/freertos1/</guid>
-      <description>&lt;h1 id=&#34;mastering-the-freertos-real-time-kernel-第一章前言与嵌入式多任务系统&#34;&gt;Mastering the FreeRTOS Real Time Kernel 第一章：前言与嵌入式多任务系统&lt;/h1&gt;
-&lt;h1 id=&#34;一freertos-是什么&#34;&gt;一、FreeRTOS 是什么？&lt;/h1&gt;
+      <description>&lt;h1 id=&#34;一freertos-是什么&#34;&gt;一、FreeRTOS 是什么？&lt;/h1&gt;
 &lt;h2 id=&#34;11-freertos-的基本介绍&#34;&gt;1.1 FreeRTOS 的基本介绍&lt;/h2&gt;
 &lt;p&gt;FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。&lt;/p&gt;
 &lt;p&gt;它最初由 Richard Barry 于 2003 年左右开发，后来由 Amazon Web Services（AWS）接手维护。FreeRTOS 使用 MIT 开源许可证，既可以用于个人项目，也可以用于商业产品。&lt;/p&gt;

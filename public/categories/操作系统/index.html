@@ -196,11 +196,41 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
+    <h2 class="entry-hint-parent">LKD阅读笔记-第五章-系统调用
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
+这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
+用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
+读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：
+安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
+这就是系统调用（System Call）。
+系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
+例如：
+#include &lt;fcntl.h&gt; #include &lt;unistd.h&gt; int main(void) { int fd = open(&#34;hello.txt&#34;, O_RDONLY); if (fd &lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
+需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
+1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
+以 x86 架构为例，通常涉及：
+Ring 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
+当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
+需要区分两个概念：
+特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-17 21:32:53 +0800 CST'>November 17, 2026</span>&nbsp;·&nbsp;<span>7 min</span>&nbsp;·&nbsp;<span>1422 words</span></footer>
+  <a class="entry-link" aria-label="post link to LKD阅读笔记-第五章-系统调用" href="http://localhost:1313/posts/lkd05/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
     <h2 class="entry-hint-parent">FreeRTOS book 第一章：简介
     </h2>
   </header>
   <div class="entry-content">
-    <p>Mastering the FreeRTOS Real Time Kernel 第一章：前言与嵌入式多任务系统 一、FreeRTOS 是什么？ 1.1 FreeRTOS 的基本介绍 FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。
+    <p>一、FreeRTOS 是什么？ 1.1 FreeRTOS 的基本介绍 FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。
 它最初由 Richard Barry 于 2003 年左右开发，后来由 Amazon Web Services（AWS）接手维护。FreeRTOS 使用 MIT 开源许可证，既可以用于个人项目，也可以用于商业产品。
 FreeRTOS 的主要目标是为微控制器（MCU）和小型微处理器提供实时多任务处理能力。
 在没有 RTOS 的传统裸机程序中，应用程序通常由一个主循环控制：
@@ -215,7 +245,7 @@ Application | &#43;-------------&#43;-------------&#43; | | | Sensor Task Contro
   </div>
   <footer class="entry-footer">
 
-<span title='2026-11-16 12:43:57 +0800 CST'>November 16, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>786 words</span></footer>
+<span title='2026-11-16 12:43:57 +0800 CST'>November 16, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>779 words</span></footer>
   <a class="entry-link" aria-label="post link to FreeRTOS book 第一章：简介" href="http://localhost:1313/posts/freertos1/"></a>
 </article>
 
@@ -407,29 +437,6 @@ int kfork(void) { int i, pid; struct proc *np; struct proc *p = myproc(); // All
 
 <span title='2026-11-03 21:10:44 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>10 min</span>&nbsp;·&nbsp;<span>2070 words</span></footer>
   <a class="entry-link" aria-label="post link to MIT6.1810: Lab5 COW" href="http://localhost:1313/posts/xv6-lab5-cow/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">MIT6.1810: Lab4 Trap
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、RISC-V assembly (easy) 先来看一下 user/call.asm：
-#include &#34;kernel/param.h&#34; #include &#34;kernel/types.h&#34; #include &#34;kernel/stat.h&#34; #include &#34;user/user.h&#34; int g(int x) { return x &#43; 3; } int f(int x) { return g(x); } void main(void) { printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); exit(0); } Q1: 哪些寄存器存储着函数的参数？例如，在 main 函数调用printf时，哪个寄存器保存着参数 13 ？
-根据RISC-V的Calling Convention，参数依次存放在a0, a1和a2中。
-Q2: main 函数的汇编代码中，函数f 的调用在哪里 ？函数g的调用在哪里？（提示：编译器可能会内联函数。）
-下面是call.c对应的汇编代码，可以看到其中并没有调用函数f和函数g，因为对这两个函数的调用都被编译器内联了。
-void main(void) { 24:	1141 addi	sp,sp,-16 26:	e406 sd	ra,8(sp) 28:	e022 sd	s0,0(sp) 2a:	0800 addi	s0,sp,16 printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); 2c:	4635 li	a2,13 2e:	45b1 li	a1,12 30:	00001517 auipc	a0,0x1 34:	8c050513 addi	a0,a0,-1856 # 8f0 &lt;malloc&#43;0xf2&gt; 38:	70e000ef jal	746 &lt;printf&gt; exit(0); 3c:	4501 li	a0,0 3e:	2ba000ef jal	2f8 &lt;exit&gt; Q3：printf 函数位于哪个地址？
-printf位于地址0x746处。
-Q4：main 函数中printf函数调用jarl 之后， 寄存器ra的值是多少？
-printf的返回值是成功打印输出等字符总数，如果出错则返回一个负数。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-01 10:27:29 +0800 CST'>November 1, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>575 words</span></footer>
-  <a class="entry-link" aria-label="post link to MIT6.1810: Lab4 Trap" href="http://localhost:1313/posts/xv6-lab4-trap/"></a>
 </article>
 <footer class="page-footer">
   <nav class="pagination">
