@@ -1,4 +1,59 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Linux内核设计与实现 on Minghan的博客</title><link>https://Jiangmmh.github.io/tags/linux%E5%86%85%E6%A0%B8%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%AE%9E%E7%8E%B0/</link><description>Recent content in Linux内核设计与实现 on Minghan的博客</description><generator>Hugo</generator><language>en</language><lastBuildDate>Sun, 08 Nov 2026 21:20:53 +0800</lastBuildDate><atom:link href="https://Jiangmmh.github.io/tags/linux%E5%86%85%E6%A0%B8%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%AE%9E%E7%8E%B0/index.xml" rel="self" type="application/rss+xml"/><item><title>LKD阅读笔记-第四章-进程调度</title><link>https://Jiangmmh.github.io/posts/lkd04/</link><pubDate>Sun, 08 Nov 2026 21:20:53 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/lkd04/</guid><description>&lt;h1 id="一进程调度what--why">一、进程调度：What &amp;amp; Why？&lt;/h1>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Linux内核设计与实现 on Minghan的博客</title><link>https://Jiangmmh.github.io/tags/linux%E5%86%85%E6%A0%B8%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%AE%9E%E7%8E%B0/</link><description>Recent content in Linux内核设计与实现 on Minghan的博客</description><generator>Hugo</generator><language>en</language><lastBuildDate>Tue, 17 Nov 2026 21:32:53 +0800</lastBuildDate><atom:link href="https://Jiangmmh.github.io/tags/linux%E5%86%85%E6%A0%B8%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%AE%9E%E7%8E%B0/index.xml" rel="self" type="application/rss+xml"/><item><title>LKD阅读笔记-第五章-系统调用</title><link>https://Jiangmmh.github.io/posts/lkd05/</link><pubDate>Tue, 17 Nov 2026 21:32:53 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/lkd05/</guid><description>&lt;h2 id="一系统调用用户空间与内核空间的桥梁">一、系统调用：用户空间与内核空间的桥梁&lt;/h2>
+&lt;h3 id="11-为什么需要系统调用">1.1 为什么需要系统调用？&lt;/h3>
+&lt;p>在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。&lt;/p>
+&lt;p>这种划分并不是简单的软件组织方式，而是一种重要的安全机制。&lt;/p>
+&lt;p>用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：&lt;/p>
+&lt;ul>
+&lt;li>读取磁盘文件，需要操作系统提供文件系统和块设备支持。&lt;/li>
+&lt;li>创建进程，需要操作系统分配资源并建立进程控制结构。&lt;/li>
+&lt;li>申请内存，需要操作系统管理虚拟地址空间和物理内存。&lt;/li>
+&lt;li>访问网络，需要操作系统提供网络协议栈和网卡驱动。&lt;/li>
+&lt;/ul>
+&lt;p>如果允许用户程序直接执行这些操作，将会带来严重的问题：&lt;/p>
+&lt;ol>
+&lt;li>&lt;strong>安全性问题&lt;/strong>：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。&lt;/li>
+&lt;li>&lt;strong>资源管理问题&lt;/strong>：多个程序可能同时操作同一设备，导致资源冲突。&lt;/li>
+&lt;li>&lt;strong>系统稳定性问题&lt;/strong>：用户程序中的错误可能直接破坏整个系统。&lt;/li>
+&lt;li>&lt;strong>抽象与兼容性问题&lt;/strong>：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。&lt;/li>
+&lt;/ol>
+&lt;p>因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。&lt;/p>
+&lt;p>这就是系统调用（System Call）。&lt;/p>
+&lt;p>系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。&lt;/p>
+&lt;p>例如：&lt;/p>
+&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-c" data-lang="c">&lt;span class="line">&lt;span class="cl">&lt;span class="cp">#include&lt;/span> &lt;span class="cpf">&amp;lt;fcntl.h&amp;gt;&lt;/span>&lt;span class="cp">
+&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="cp">#include&lt;/span> &lt;span class="cpf">&amp;lt;unistd.h&amp;gt;&lt;/span>&lt;span class="cp">
+&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="cp">&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="kt">int&lt;/span> &lt;span class="nf">main&lt;/span>&lt;span class="p">(&lt;/span>&lt;span class="kt">void&lt;/span>&lt;span class="p">)&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="p">{&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="kt">int&lt;/span> &lt;span class="n">fd&lt;/span> &lt;span class="o">=&lt;/span> &lt;span class="nf">open&lt;/span>&lt;span class="p">(&lt;/span>&lt;span class="s">&amp;#34;hello.txt&amp;#34;&lt;/span>&lt;span class="p">,&lt;/span> &lt;span class="n">O_RDONLY&lt;/span>&lt;span class="p">);&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="k">if&lt;/span> &lt;span class="p">(&lt;/span>&lt;span class="n">fd&lt;/span> &lt;span class="o">&amp;lt;&lt;/span> &lt;span class="mi">0&lt;/span>&lt;span class="p">)&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="k">return&lt;/span> &lt;span class="mi">1&lt;/span>&lt;span class="p">;&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="kt">char&lt;/span> &lt;span class="n">buf&lt;/span>&lt;span class="p">[&lt;/span>&lt;span class="mi">128&lt;/span>&lt;span class="p">];&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="kt">ssize_t&lt;/span> &lt;span class="n">n&lt;/span> &lt;span class="o">=&lt;/span> &lt;span class="nf">read&lt;/span>&lt;span class="p">(&lt;/span>&lt;span class="n">fd&lt;/span>&lt;span class="p">,&lt;/span> &lt;span class="n">buf&lt;/span>&lt;span class="p">,&lt;/span> &lt;span class="k">sizeof&lt;/span>&lt;span class="p">(&lt;/span>&lt;span class="n">buf&lt;/span>&lt;span class="p">));&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="nf">close&lt;/span>&lt;span class="p">(&lt;/span>&lt;span class="n">fd&lt;/span>&lt;span class="p">);&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl"> &lt;span class="k">return&lt;/span> &lt;span class="mi">0&lt;/span>&lt;span class="p">;&lt;/span>
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="p">}&lt;/span>
+&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>这里的 &lt;code>open()&lt;/code>、&lt;code>read()&lt;/code> 和 &lt;code>close()&lt;/code> 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。&lt;/p>
+&lt;p>需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。&lt;/p>
+&lt;h3 id="12-用户空间与内核空间">1.2 用户空间与内核空间&lt;/h3>
+&lt;p>现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。&lt;/p>
+&lt;p>以 x86 架构为例，通常涉及：&lt;/p>
+&lt;ul>
+&lt;li>Ring 0：最高特权级，Linux 内核运行在这一层。&lt;/li>
+&lt;li>Ring 3：较低特权级，普通用户程序运行在这一层。&lt;/li>
+&lt;/ul>
+&lt;p>用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。&lt;/p>
+&lt;p>当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。&lt;/p>
+&lt;p>需要区分两个概念：&lt;/p>
+&lt;ul>
+&lt;li>&lt;strong>特权级切换（Privilege Level Transition）&lt;/strong>：CPU 从用户态进入内核态，或者反向返回。&lt;/li>
+&lt;li>&lt;strong>进程上下文切换（Context Switch）&lt;/strong>：CPU 从一个进程切换到另一个进程。&lt;/li>
+&lt;/ul>
+&lt;p>二者不是一回事。&lt;/p></description></item><item><title>LKD阅读笔记-第四章-进程调度</title><link>https://Jiangmmh.github.io/posts/lkd04/</link><pubDate>Sun, 08 Nov 2026 21:20:53 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/lkd04/</guid><description>&lt;h1 id="一进程调度what--why">一、进程调度：What &amp;amp; Why？&lt;/h1>
 &lt;p>上一章介绍了进程管理，讨论了 Linux 如何创建、管理和销毁进程。本章进一步讨论一个核心问题：&lt;/p>
 &lt;p>&lt;strong>当系统中存在多个可运行进程，但 CPU 资源有限时，内核应该选择哪个进程运行？&lt;/strong>&lt;/p>
 &lt;p>这就是进程调度（Process Scheduling）。&lt;/p>

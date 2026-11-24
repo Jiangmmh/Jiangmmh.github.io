@@ -1,4 +1,47 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>操作系统 on Minghan的博客</title><link>https://Jiangmmh.github.io/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/</link><description>Recent content in 操作系统 on Minghan的博客</description><generator>Hugo</generator><language>en</language><lastBuildDate>Thu, 05 Nov 2026 20:00:00 +0800</lastBuildDate><atom:link href="https://Jiangmmh.github.io/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/index.xml" rel="self" type="application/rss+xml"/><item><title>再探xv6-shell详解</title><link>https://Jiangmmh.github.io/posts/xv6-shell/</link><pubDate>Thu, 05 Nov 2026 20:00:00 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/xv6-shell/</guid><description>&lt;h1 id="一what--why">一、What &amp;amp; Why？&lt;/h1>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>操作系统 on Minghan的博客</title><link>https://Jiangmmh.github.io/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/</link><description>Recent content in 操作系统 on Minghan的博客</description><generator>Hugo</generator><language>en</language><lastBuildDate>Tue, 24 Nov 2026 15:08:06 +0800</lastBuildDate><atom:link href="https://Jiangmmh.github.io/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/index.xml" rel="self" type="application/rss+xml"/><item><title>Rust: no_std</title><link>https://Jiangmmh.github.io/posts/oscamp-rust02/</link><pubDate>Tue, 24 Nov 2026 15:08:06 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/oscamp-rust02/</guid><description>&lt;p>Rust 的 &lt;code>std&lt;/code> 并不是语言本身，而是构建在 &lt;code>core&lt;/code> 之上、依赖操作系统的一层库。&lt;code>core&lt;/code> 提供 &lt;code>Option&lt;/code>、&lt;code>Result&lt;/code>、迭代器、原子操作等语言级能力；&lt;code>alloc&lt;/code> 提供 &lt;code>Box&lt;/code>/&lt;code>Vec&lt;/code>/&lt;code>String&lt;/code>，但需要你自己接一个全局分配器；&lt;code>std&lt;/code> 则在此之上叠加文件、网络、线程、&lt;code>println!&lt;/code>、默认 panic 运行时和程序入口。&lt;/p>
+&lt;p>&lt;code>#![no_std]&lt;/code> 做的事情就是去掉 &lt;code>std&lt;/code>，只留下 &lt;code>core&lt;/code>（以及可选的 &lt;code>alloc&lt;/code>）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。&lt;/p>
+&lt;p>本文围绕 oscamp 训练营 &lt;code>02_no_std_dev&lt;/code> 目录下的五个练习，完整梳理这条从&amp;quot;内存操作&amp;quot;到&amp;quot;内核资源管理&amp;quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。&lt;/p>
+&lt;h2 id="一知识地图五个练习的能力递进">一、知识地图：五个练习的能力递进&lt;/h2>
+&lt;table>
+&lt;thead>
+&lt;tr>
+&lt;th>练习&lt;/th>
+&lt;th>解决的问题&lt;/th>
+&lt;th>核心机制&lt;/th>
+&lt;/tr>
+&lt;/thead>
+&lt;tbody>
+&lt;tr>
+&lt;td>&lt;code>01_mem_primitives&lt;/code>&lt;/td>
+&lt;td>裸机下没有 libc，怎么拷贝/填充/比较内存&lt;/td>
+&lt;td>&lt;code>ptr::read/write&lt;/code> + 手写循环&lt;/td>
+&lt;/tr>
+&lt;tr>
+&lt;td>&lt;code>02_bump_allocator&lt;/code>&lt;/td>
+&lt;td>怎么从一段静态内存里分配对象&lt;/td>
+&lt;td>对齐计算 + &lt;code>AtomicUsize&lt;/code> CAS&lt;/td>
+&lt;/tr>
+&lt;tr>
+&lt;td>&lt;code>03_free_list_allocator&lt;/code>&lt;/td>
+&lt;td>bump 只进不退，怎么回收复用&lt;/td>
+&lt;td>侵入式链表 + first-fit&lt;/td>
+&lt;/tr>
+&lt;tr>
+&lt;td>&lt;code>04_syscall_wrapper&lt;/code>&lt;/td>
+&lt;td>用户态怎么请求内核服务&lt;/td>
+&lt;td>跨架构 ABI + 内联汇编&lt;/td>
+&lt;/tr>
+&lt;tr>
+&lt;td>&lt;code>05_fd_table&lt;/code>&lt;/td>
+&lt;td>内核怎么管理进程打开的文件&lt;/td>
+&lt;td>&lt;code>Vec&amp;lt;Option&amp;lt;Arc&amp;lt;dyn File&amp;gt;&amp;gt;&amp;gt;&lt;/code>&lt;/td>
+&lt;/tr>
+&lt;/tbody>
+&lt;/table>
+&lt;p>这条链路的内在逻辑是：&lt;/p>
+&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-text" data-lang="text">&lt;span class="line">&lt;span class="cl">内存原语 → bump 分配 → 自由链表 → 系统调用 → fd 表
+&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">(操作字节) (造出堆) (回收堆) (请求内核) (管理文件对象)
+&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>前两个练习造出&amp;quot;内存能力&amp;quot;，后三个练习接上&amp;quot;内核资源管理能力&amp;quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。&lt;/p></description></item><item><title>再探xv6-shell详解</title><link>https://Jiangmmh.github.io/posts/xv6-shell/</link><pubDate>Thu, 05 Nov 2026 20:00:00 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/xv6-shell/</guid><description>&lt;h1 id="一what--why">一、What &amp;amp; Why？&lt;/h1>
 &lt;p>Shell（命令解释器）是用户与操作系统交互的重要接口。我们平时在 Linux、macOS 中使用的 Bash、Zsh，以及其他 Unix Shell，本质上都是一个运行在用户态的程序。&lt;/p>
 &lt;p>用户通过 Shell 输入命令，Shell 负责解析命令、组织进程、处理输入输出，并最终调用操作系统提供的系统调用完成任务。&lt;/p>
 &lt;p>例如：&lt;/p>
