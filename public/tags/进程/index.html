@@ -203,12 +203,12 @@
     <p>在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 std::process::Command 和 Stdio::piped()，将底层的 fork()、execve()、pipe()、dup2() 和 waitpid() 封装成了类型安全、资源自动回收的接口。
 本文将围绕一套经典的 Rust 进程与管道练习（涵盖 run_command、pipe_through_cat、get_exit_code、run_command_with_result 与 pipe_through_grep），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。
 一、核心 OS 原语与 Rust 映射 理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：
-**进程创建：Command::new() &#43; .spawn() / .output() / .status() → fork() &#43; execve()** fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 **管道建立与重定向：Stdio::piped() → pipe() &#43; dup2()** 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 **等待与回收：.wait() / .output() / .status() → waitpid()** 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 **资源与生命周期管理：RAII 与 drop() → close()** 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。
+进程创建：Command::new() &#43; .spawn() / .output() / .status() → fork() &#43; execve() fork() 复制当前进程上下文生成子进程；execve() 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。 注意：Command::new(program) 本身只是一个配置构建器（Builder），并不会立即创建进程；真正触发系统调用的是 .spawn()、.output() 或 .status()。 管道建立与重定向：Stdio::piped() → pipe() &#43; dup2() 匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。 pipe() 创建一对文件描述符（读端 fd[0] 与写端 fd[1]）；在子进程 execve() 之前，通过 dup2() 将管道端重定向到子进程的标准输入（stdin, fd 0）或标准输出（stdout, fd 1）。 如果不显式指定 .stdout(Stdio::piped())，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 stdout，父进程无法在内存中捕获字节流。 等待与回收：.wait() / .output() / .status() → waitpid() 父进程需要通过 waitpid() 等待子进程结束并回收退出状态，避免产生僵尸进程（Zombie Process）。 ExitStatus::code() 提取的是正常退出时的退出码（通常为 0..=255）；若进程被信号终止（如 SIGKILL、SIGPIPE），.code() 会返回 None。 资源与生命周期管理：RAII 与 drop() → close() 文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 drop 时关闭对应的文件描述符。 双向管道中最经典的死锁/阻塞点：父进程持有子进程 stdin 的写端句柄。如果父进程写完数据后不及时 drop(stdin)，写端一直保持打开状态，子进程（如 cat 或 grep）就会一直等待更多输入而无法收到 EOF，从而卡死。 二、五个练习场景拆解与实现要点 1. 基础命令执行与输出捕获：run_command 目标：运行命令并捕获其标准输出字符串。
 ...</p>
   </div>
   <footer class="entry-footer">
 
-<span title='2026-11-23 18:43:52 +0800 CST'>November 23, 2026</span>&nbsp;·&nbsp;<span>2 min</span>&nbsp;·&nbsp;<span>276 words</span></footer>
+<span title='2026-11-23 18:43:52 +0800 CST'>November 23, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>689 words</span></footer>
   <a class="entry-link" aria-label="post link to Rust: 深入理解子进程与管道（Process & Pipes）" href="http://localhost:1313/posts/oscamp-rust01/"></a>
 </article>
     </main>

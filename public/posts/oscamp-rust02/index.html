@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto" data-theme="auto">
+
+<head><script src="/livereload.js?mindelay=10&amp;v=2&amp;port=1313&amp;path=livereload" data-no-instant defer></script><meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<meta name="robots" content="index, follow">
+<title>Rust: no_std | Minghan的博客</title>
+<meta name="keywords" content="no_std, 内存分配, 系统调用, 文件描述符, 操作系统">
+<meta name="description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
+#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
+本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从&quot;内存操作&quot;到&quot;内核资源管理&quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。
+一、知识地图：五个练习的能力递进
+
+	
+			
+					练习
+					解决的问题
+					核心机制
+			
+	
+	
+			
+					01_mem_primitives
+					裸机下没有 libc，怎么拷贝/填充/比较内存
+					ptr::read/write &#43; 手写循环
+			
+			
+					02_bump_allocator
+					怎么从一段静态内存里分配对象
+					对齐计算 &#43; AtomicUsize CAS
+			
+			
+					03_free_list_allocator
+					bump 只进不退，怎么回收复用
+					侵入式链表 &#43; first-fit
+			
+			
+					04_syscall_wrapper
+					用户态怎么请求内核服务
+					跨架构 ABI &#43; 内联汇编
+			
+			
+					05_fd_table
+					内核怎么管理进程打开的文件
+					Vec&lt;Option&lt;Arc&lt;dyn File&gt;&gt;&gt;
+			
+	
+
+这条链路的内在逻辑是：
+内存原语 →  bump 分配 → 自由链表 → 系统调用 → fd 表
+(操作字节)  (造出堆)    (回收堆)    (请求内核)  (管理文件对象)
+前两个练习造出&quot;内存能力&quot;，后三个练习接上&quot;内核资源管理能力&quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。">
+<meta name="author" content="">
+<link rel="canonical" href="http://localhost:1313/posts/oscamp-rust02/">
+<link crossorigin="anonymous" href="/assets/css/stylesheet.f9490c4bd2e7d3fd9e21909b0bc528878329710db51c69d38b7057b37e889c1d.css" integrity="sha256-&#43;UkMS9Ln0/2eIZCbC8Uoh4MpcQ21HGnTi3BXs36InB0=" rel="preload stylesheet" as="style">
+<link rel="icon" href="http://localhost:1313/favicon.ico">
+<link rel="icon" type="image/png" sizes="16x16" href="http://localhost:1313/favicon-16x16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="http://localhost:1313/favicon-32x32.png">
+<link rel="apple-touch-icon" href="http://localhost:1313/apple-touch-icon.png">
+<link rel="mask-icon" href="http://localhost:1313/safari-pinned-tab.svg">
+<meta name="theme-color" content="#2e2e33">
+<meta name="msapplication-TileColor" content="#2e2e33">
+<link rel="alternate" hreflang="en" href="http://localhost:1313/posts/oscamp-rust02/">
+<noscript>
+    <style>
+        #theme-toggle,
+        .top-link {
+            display: none;
+        }
+
+    </style>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --theme: rgb(29, 30, 32);
+                --entry: rgb(46, 46, 51);
+                --primary: rgb(218, 218, 219);
+                --secondary: rgb(155, 156, 157);
+                --tertiary: rgb(65, 66, 68);
+                --content: rgb(196, 196, 197);
+                --code-block-bg: rgb(46, 46, 51);
+                --code-bg: rgb(55, 56, 62);
+                --border: rgb(51, 51, 51);
+                color-scheme: dark;
+            }
+
+            .list {
+                background: var(--theme);
+            }
+
+            .toc {
+                background: var(--entry);
+            }
+        }
+
+    </style>
+</noscript>
+<script>
+    if (localStorage.getItem("pref-theme") === "dark") {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else if (localStorage.getItem("pref-theme") === "light") {
+       document.querySelector("html").dataset.theme = 'light';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else {
+        document.querySelector("html").dataset.theme = 'light';
+    }
+
+</script>
+<link
+  rel="stylesheet"
+  href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css"
+>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/contrib/auto-render.min.js"></script>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement !== "function") {
+      console.error("KaTeX auto-render 加载失败");
+      return;
+    }
+
+    document.querySelectorAll(".post-content, .book-content").forEach(function (element) {
+      renderMathInElement(element, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  });
+</script>
+
+<meta property="og:url" content="http://localhost:1313/posts/oscamp-rust02/">
+  <meta property="og:site_name" content="Minghan的博客">
+  <meta property="og:title" content="Rust: no_std">
+  <meta property="og:description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
+#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
+本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从&#34;内存操作&#34;到&#34;内核资源管理&#34;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。
+一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_mem_primitives 裸机下没有 libc，怎么拷贝/填充/比较内存 ptr::read/write &#43; 手写循环 02_bump_allocator 怎么从一段静态内存里分配对象 对齐计算 &#43; AtomicUsize CAS 03_free_list_allocator bump 只进不退，怎么回收复用 侵入式链表 &#43; first-fit 04_syscall_wrapper 用户态怎么请求内核服务 跨架构 ABI &#43; 内联汇编 05_fd_table 内核怎么管理进程打开的文件 Vec&lt;Option&lt;Arc&lt;dyn File&gt;&gt;&gt; 这条链路的内在逻辑是：
+内存原语 → bump 分配 → 自由链表 → 系统调用 → fd 表 (操作字节) (造出堆) (回收堆) (请求内核) (管理文件对象) 前两个练习造出&#34;内存能力&#34;，后三个练习接上&#34;内核资源管理能力&#34;。建议按顺序学习：每个练习都建立在前一个的产物之上。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="article">
+    <meta property="article:section" content="posts">
+    <meta property="article:published_time" content="2026-11-24T15:08:06+08:00">
+    <meta property="article:modified_time" content="2026-11-24T15:08:06+08:00">
+    <meta property="article:tag" content="No_std">
+    <meta property="article:tag" content="内存分配">
+    <meta property="article:tag" content="系统调用">
+    <meta property="article:tag" content="文件描述符">
+    <meta property="article:tag" content="操作系统">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Rust: no_std">
+  <meta name="twitter:description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
+#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
+本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从&#34;内存操作&#34;到&#34;内核资源管理&#34;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。
+一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_mem_primitives 裸机下没有 libc，怎么拷贝/填充/比较内存 ptr::read/write &#43; 手写循环 02_bump_allocator 怎么从一段静态内存里分配对象 对齐计算 &#43; AtomicUsize CAS 03_free_list_allocator bump 只进不退，怎么回收复用 侵入式链表 &#43; first-fit 04_syscall_wrapper 用户态怎么请求内核服务 跨架构 ABI &#43; 内联汇编 05_fd_table 内核怎么管理进程打开的文件 Vec&lt;Option&lt;Arc&lt;dyn File&gt;&gt;&gt; 这条链路的内在逻辑是：
+内存原语 → bump 分配 → 自由链表 → 系统调用 → fd 表 (操作字节) (造出堆) (回收堆) (请求内核) (管理文件对象) 前两个练习造出&#34;内存能力&#34;，后三个练习接上&#34;内核资源管理能力&#34;。建议按顺序学习：每个练习都建立在前一个的产物之上。">
+
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position":  1 ,
+      "name": "Posts",
+      "item": "http://localhost:1313/posts/"
+    }, 
+    {
+      "@type": "ListItem",
+      "position":  2 ,
+      "name": "Rust: no_std",
+      "item": "http://localhost:1313/posts/oscamp-rust02/"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Rust: no_std",
+  "name": "Rust: no_std",
+  "description": "Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。\n#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。\n本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从\u0026quot;内存操作\u0026quot;到\u0026quot;内核资源管理\u0026quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。\n一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_mem_primitives 裸机下没有 libc，怎么拷贝/填充/比较内存 ptr::read/write + 手写循环 02_bump_allocator 怎么从一段静态内存里分配对象 对齐计算 + AtomicUsize CAS 03_free_list_allocator bump 只进不退，怎么回收复用 侵入式链表 + first-fit 04_syscall_wrapper 用户态怎么请求内核服务 跨架构 ABI + 内联汇编 05_fd_table 内核怎么管理进程打开的文件 Vec\u0026lt;Option\u0026lt;Arc\u0026lt;dyn File\u0026gt;\u0026gt;\u0026gt; 这条链路的内在逻辑是：\n内存原语 → bump 分配 → 自由链表 → 系统调用 → fd 表 (操作字节) (造出堆) (回收堆) (请求内核) (管理文件对象) 前两个练习造出\u0026quot;内存能力\u0026quot;，后三个练习接上\u0026quot;内核资源管理能力\u0026quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。\n",
+  "keywords": [
+    "no_std", "内存分配", "系统调用", "文件描述符", "操作系统"
+  ],
+  "articleBody": "Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。\n#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。\n本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从\"内存操作\"到\"内核资源管理\"的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。\n一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_mem_primitives 裸机下没有 libc，怎么拷贝/填充/比较内存 ptr::read/write + 手写循环 02_bump_allocator 怎么从一段静态内存里分配对象 对齐计算 + AtomicUsize CAS 03_free_list_allocator bump 只进不退，怎么回收复用 侵入式链表 + first-fit 04_syscall_wrapper 用户态怎么请求内核服务 跨架构 ABI + 内联汇编 05_fd_table 内核怎么管理进程打开的文件 Vec",
+  "wordCount" : "2019",
+  "inLanguage": "en",
+  "datePublished": "2026-11-24T15:08:06+08:00",
+  "dateModified": "2026-11-24T15:08:06+08:00",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "http://localhost:1313/posts/oscamp-rust02/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "Minghan的博客",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "http://localhost:1313/favicon.ico"
+    }
+  }
+}
+</script>
+</head>
+<body id="top">
+    <header class="header">
+    <nav class="header-nav">
+        <div class="logo">
+            <a href="http://localhost:1313/" accesskey="h" title="Minghan的博客 (Alt + H)">Minghan的博客</a>
+            <div class="logo-switches">
+                <button id="theme-toggle" class="theme-toggle" accesskey="t" title="(Alt + T)" aria-label="Toggle theme">
+                    <svg class="moon" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                    <svg class="sun" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="5"></circle>
+                        <line x1="12" y1="1" x2="12" y2="3"></line>
+                        <line x1="12" y1="21" x2="12" y2="23"></line>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                        <line x1="1" y1="12" x2="3" y2="12"></line>
+                        <line x1="21" y1="12" x2="23" y2="12"></line>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <ul id="menu" class="menu">
+            <li>
+                <a href="http://localhost:1313/posts/" title="文章">
+                    <span>文章</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/archives/" title="归档">
+                    <span>归档</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/categories/" title="分类">
+                    <span>分类</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/tags/" title="标签">
+                    <span>标签</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/moments/" title="随记">
+                    <span>随记</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/photos/" title="照片墙">
+                    <span>照片墙</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/books/" title="阅读">
+                    <span>阅读</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/about/" title="关于">
+                    <span>关于</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+</header>
+<main class="main">
+
+<article class="post-single">
+  <header class="post-header">
+    <nav class="breadcrumbs" role="navigation" aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+                <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <a href="/posts/">Posts</a>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+        <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+</nav>
+    <h1 class="post-title entry-hint-parent">
+      Rust: no_std
+    </h1>
+    <div class="post-meta">
+
+<span title='2026-11-24 15:08:06 +0800 CST'>November 24, 2026</span>&nbsp;·&nbsp;<span>10 min</span>&nbsp;·&nbsp;<span>2019 words</span>
+
+</div>
+  </header> <details class="toc"  open>
+    <summary accesskey="c" title="(Alt + C)">
+        <span class="title">Table of Contents</span>
+    </summary>
+
+    <div class="inner"><ul>
+            <li>
+                <a href="#%e4%b8%80%e7%9f%a5%e8%af%86%e5%9c%b0%e5%9b%be%e4%ba%94%e4%b8%aa%e7%bb%83%e4%b9%a0%e7%9a%84%e8%83%bd%e5%8a%9b%e9%80%92%e8%bf%9b" aria-label="一、知识地图：五个练习的能力递进">一、知识地图：五个练习的能力递进</a></li>
+            <li>
+                <a href="#%e4%ba%8c%e5%86%85%e5%ad%98%e5%8e%9f%e8%af%ad%e8%a3%b8%e6%9c%ba%e4%b8%8b%e7%9a%84-memcpy--memset--memmove" aria-label="二、内存原语：裸机下的 memcpy / memset / memmove">二、内存原语：裸机下的 memcpy / memset / memmove</a><ul>
+                    
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-1cfg_attrnottest-no_std-%e7%9a%84%e7%94%a8%e6%84%8f" aria-label="知识点 1：#![cfg_attr(not(test), no_std)] 的用意">知识点 1：#![cfg_attr(not(test), no_std)] 的用意</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-2%e4%b8%ba%e4%bb%80%e4%b9%88%e7%94%a8-ptrreadwrite-%e8%80%8c%e4%b8%8d%e6%98%af%e6%95%b0%e7%bb%84%e4%b8%8b%e6%a0%87" aria-label="知识点 2：为什么用 ptr::read/write 而不是数组下标">知识点 2：为什么用 ptr::read/write 而不是数组下标</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-3memmove-%e7%9a%84%e6%96%b9%e5%90%91%e5%88%a4%e6%96%ad" aria-label="知识点 3：memmove 的方向判断">知识点 3：memmove 的方向判断</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-4strcmp-%e6%8c%89%e6%97%a0%e7%ac%a6%e5%8f%b7%e5%ad%97%e8%8a%82%e6%af%94%e8%be%83" aria-label="知识点 4：strcmp 按无符号字节比较">知识点 4：strcmp 按无符号字节比较</a></li>
+            <li>
+                <a href="#%e5%ae%8c%e6%95%b4%e5%ae%9e%e7%8e%b0" aria-label="完整实现">完整实现</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%89bump-%e5%88%86%e9%85%8d%e5%99%a8%e6%9c%80%e7%ae%80%e5%a0%86%e5%88%86%e9%85%8d" aria-label="三、Bump 分配器：最简堆分配">三、Bump 分配器：最简堆分配</a><ul>
+                    
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-1%e5%af%b9%e9%bd%90%e8%ae%a1%e7%ae%97" aria-label="知识点 1：对齐计算">知识点 1：对齐计算</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-2%e6%ba%a2%e5%87%ba%e6%a3%80%e6%9f%a5%e4%b8%8d%e8%83%bd%e7%9c%81" aria-label="知识点 2：溢出检查不能省">知识点 2：溢出检查不能省</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-3cas-%e5%be%aa%e7%8e%af%e5%ba%94%e5%af%b9%e5%b9%b6%e5%8f%91" aria-label="知识点 3：CAS 循环应对并发">知识点 3：CAS 循环应对并发</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-4dealloc-%e6%98%af%e7%a9%ba%e6%93%8d%e4%bd%9c" aria-label="知识点 4：dealloc 是空操作">知识点 4：dealloc 是空操作</a></li>
+            <li>
+                <a href="#%e5%ae%8c%e6%95%b4%e5%ae%9e%e7%8e%b0-1" aria-label="完整实现">完整实现</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%9b%9b%e8%87%aa%e7%94%b1%e9%93%be%e8%a1%a8%e5%88%86%e9%85%8d%e5%99%a8%e5%9b%9e%e6%94%b6%e4%b8%8e%e5%a4%8d%e7%94%a8" aria-label="四、自由链表分配器：回收与复用">四、自由链表分配器：回收与复用</a><ul>
+                    
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-1%e4%be%b5%e5%85%a5%e5%bc%8f%e9%93%be%e8%a1%a8" aria-label="知识点 1：侵入式链表">知识点 1：侵入式链表</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-2first-fit-%e4%b8%8e-bump-%e5%85%9c%e5%ba%95" aria-label="知识点 2：first-fit 与 bump 兜底">知识点 2：first-fit 与 bump 兜底</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-3cfgtest-%e4%b8%8b%e7%9a%84%e9%94%81%e7%ad%96%e7%95%a5" aria-label="知识点 3：cfg(test) 下的锁策略">知识点 3：cfg(test) 下的锁策略</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-4%e8%bf%99%e9%87%8c%e4%b8%ba%e4%bb%80%e4%b9%88%e8%83%bd%e5%a4%8d%e7%94%a8%e5%90%8c%e4%b8%80%e5%9c%b0%e5%9d%80" aria-label="知识点 4：这里为什么能复用同一地址">知识点 4：这里为什么能复用同一地址</a></li>
+            <li>
+                <a href="#%e5%ae%8c%e6%95%b4%e5%ae%9e%e7%8e%b0-2" aria-label="完整实现">完整实现</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%ba%94%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%b0%81%e8%a3%85%e8%b7%a8%e6%9e%b6%e6%9e%84-abi-%e4%b8%8e%e5%86%85%e8%81%94%e6%b1%87%e7%bc%96" aria-label="五、系统调用封装：跨架构 ABI 与内联汇编">五、系统调用封装：跨架构 ABI 与内联汇编</a><ul>
+                    
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-1%e4%b8%8d%e5%90%8c%e6%9e%b6%e6%9e%84%e7%9a%84%e8%b0%83%e7%94%a8%e7%ba%a6%e5%ae%9a" aria-label="知识点 1：不同架构的调用约定">知识点 1：不同架构的调用约定</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-2%e7%b3%bb%e7%bb%9f%e8%b0%83%e7%94%a8%e5%8f%b7%e4%b8%8d%e8%b7%a8%e6%9e%b6%e6%9e%84%e7%bb%9f%e4%b8%80" aria-label="知识点 2：系统调用号不跨架构统一">知识点 2：系统调用号不跨架构统一</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-3inlateout-%e7%9a%84%e5%90%ab%e4%b9%89" aria-label="知识点 3：inlateout 的含义">知识点 3：inlateout 的含义</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-4%e8%bf%94%e5%9b%9e%e5%80%bc%e8%af%ad%e4%b9%89%e4%b8%8e-exit-%e7%9a%84%e7%89%b9%e6%ae%8a%e6%80%a7" aria-label="知识点 4：返回值语义与 exit 的特殊性">知识点 4：返回值语义与 exit 的特殊性</a></li>
+            <li>
+                <a href="#%e5%ae%8c%e6%95%b4%e5%ae%9e%e7%8e%b0-3" aria-label="完整实现">完整实现</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%85%adfd-%e8%a1%a8%e5%86%85%e6%a0%b8%e6%96%87%e4%bb%b6%e6%8f%8f%e8%bf%b0%e7%ac%a6%e7%9a%84%e6%95%b0%e6%8d%ae%e7%bb%93%e6%9e%84" aria-label="六、fd 表：内核文件描述符的数据结构">六、fd 表：内核文件描述符的数据结构</a><ul>
+                    
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-1%e8%bf%99%e9%a2%98%e4%b8%8d%e6%98%af-no_std" aria-label="知识点 1：这题不是 no_std">知识点 1：这题不是 no_std</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-2arcdyn-file-%e7%9a%84%e5%8f%8c%e9%87%8d%e8%ba%ab%e4%bb%bd" aria-label="知识点 2：Arc&lt;dyn File&gt; 的双重身份">知识点 2：Arc&lt;dyn File&gt; 的双重身份</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-3vecoptiont-%e4%bd%9c%e4%b8%ba%e7%a8%80%e7%96%8f%e8%a1%a8" aria-label="知识点 3：Vec&lt;Option&lt;T&gt;&gt; 作为稀疏表">知识点 3：Vec&lt;Option&lt;T&gt;&gt; 作为稀疏表</a></li>
+            <li>
+                <a href="#%e7%9f%a5%e8%af%86%e7%82%b9-4close-%e7%94%a8-none-%e8%80%8c%e4%b8%8d%e6%98%af-remove" aria-label="知识点 4：close 用 None 而不是 remove">知识点 4：close 用 None 而不是 remove</a></li>
+            <li>
+                <a href="#%e5%ae%8c%e6%95%b4%e5%ae%9e%e7%8e%b0-4" aria-label="完整实现">完整实现</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%83%e5%b7%a5%e7%a8%8b%e5%ae%9e%e8%b7%b5%e8%a1%a5%e5%85%85%e5%bb%ba%e8%ae%ae" aria-label="七、工程实践补充建议">七、工程实践补充建议</a></li>
+            <li>
+                <a href="#%e7%bb%93%e8%af%ad" aria-label="结语">结语</a>
+            </li>
+        </ul>
+    </div>
+</details>
+
+  <div class="post-content md-content"><p>Rust 的 <code>std</code> 并不是语言本身，而是构建在 <code>core</code> 之上、依赖操作系统的一层库。<code>core</code> 提供 <code>Option</code>、<code>Result</code>、迭代器、原子操作等语言级能力；<code>alloc</code> 提供 <code>Box</code>/<code>Vec</code>/<code>String</code>，但需要你自己接一个全局分配器；<code>std</code> 则在此之上叠加文件、网络、线程、<code>println!</code>、默认 panic 运行时和程序入口。</p>
+<p><code>#![no_std]</code> 做的事情就是去掉 <code>std</code>，只留下 <code>core</code>（以及可选的 <code>alloc</code>）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。</p>
+<p>本文围绕 oscamp 训练营 <code>02_no_std_dev</code> 目录下的五个练习，完整梳理这条从&quot;内存操作&quot;到&quot;内核资源管理&quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。</p>
+<h2 id="一知识地图五个练习的能力递进">一、知识地图：五个练习的能力递进<a hidden class="anchor" aria-hidden="true" href="#一知识地图五个练习的能力递进">#</a></h2>
+<table>
+	<thead>
+			<tr>
+					<th>练习</th>
+					<th>解决的问题</th>
+					<th>核心机制</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>01_mem_primitives</code></td>
+					<td>裸机下没有 libc，怎么拷贝/填充/比较内存</td>
+					<td><code>ptr::read/write</code> + 手写循环</td>
+			</tr>
+			<tr>
+					<td><code>02_bump_allocator</code></td>
+					<td>怎么从一段静态内存里分配对象</td>
+					<td>对齐计算 + <code>AtomicUsize</code> CAS</td>
+			</tr>
+			<tr>
+					<td><code>03_free_list_allocator</code></td>
+					<td>bump 只进不退，怎么回收复用</td>
+					<td>侵入式链表 + first-fit</td>
+			</tr>
+			<tr>
+					<td><code>04_syscall_wrapper</code></td>
+					<td>用户态怎么请求内核服务</td>
+					<td>跨架构 ABI + 内联汇编</td>
+			</tr>
+			<tr>
+					<td><code>05_fd_table</code></td>
+					<td>内核怎么管理进程打开的文件</td>
+					<td><code>Vec&lt;Option&lt;Arc&lt;dyn File&gt;&gt;&gt;</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>这条链路的内在逻辑是：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">内存原语 →  bump 分配 → 自由链表 → 系统调用 → fd 表
+</span></span><span class="line"><span class="cl">(操作字节)  (造出堆)    (回收堆)    (请求内核)  (管理文件对象)
+</span></span></code></pre></div><p>前两个练习造出&quot;内存能力&quot;，后三个练习接上&quot;内核资源管理能力&quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。</p>
+<h2 id="二内存原语裸机下的-memcpy--memset--memmove">二、内存原语：裸机下的 memcpy / memset / memmove<a hidden class="anchor" aria-hidden="true" href="#二内存原语裸机下的-memcpy--memset--memmove">#</a></h2>
+<h3 id="知识点-1cfg_attrnottest-no_std-的用意">知识点 1：<code>#![cfg_attr(not(test), no_std)]</code> 的用意<a hidden class="anchor" aria-hidden="true" href="#知识点-1cfg_attrnottest-no_std-的用意">#</a></h3>
+<p>文件顶部这行代码的含义是：<strong>生产构建是 <code>no_std</code>，但 <code>cargo test</code> 时允许 <code>std</code></strong>。因为 Rust 的测试框架本身依赖 <code>std</code>，这是 no_std 库做单元测试的标准写法。这样既能保证库在内核里可用，又能在用户态跑测试。</p>
+<h3 id="知识点-2为什么用-ptrreadwrite-而不是数组下标">知识点 2：为什么用 <code>ptr::read/write</code> 而不是数组下标<a hidden class="anchor" aria-hidden="true" href="#知识点-2为什么用-ptrreadwrite-而不是数组下标">#</a></h3>
+<p><code>u8</code> 的对齐要求是 1，<code>Layout</code> 保证 <code>align</code> 是 2 的幂。但更关键的是：<code>ptr::read</code> / <code>ptr::write</code> <strong>不会创建引用</strong>，因此不会触碰&quot;未初始化内存&quot;或&quot;别名规则&quot;这些 UB 陷阱。而 <code>&amp;src[i]</code> / <code>&amp;mut dst[i]</code> 会创建引用，在裸指针场景下可能引发未定义行为。</p>
+<h3 id="知识点-3memmove-的方向判断">知识点 3：memmove 的方向判断<a hidden class="anchor" aria-hidden="true" href="#知识点-3memmove-的方向判断">#</a></h3>
+<p><code>memcpy</code> 假设源和目标不重叠；<code>memmove</code> 必须处理重叠。当 <code>dst &gt; src</code> 时从前向后拷贝会覆盖尚未读取的源数据，此时必须<strong>从后往前</strong>拷。<code>if dst as usize &gt; src as usize</code> 的判断虽然对非重叠区域也采用了向后拷贝（略慢），但结果始终正确。</p>
+<h3 id="知识点-4strcmp-按无符号字节比较">知识点 4：strcmp 按无符号字节比较<a hidden class="anchor" aria-hidden="true" href="#知识点-4strcmp-按无符号字节比较">#</a></h3>
+<p>C 语义里字符串按 <code>unsigned char</code> 比较，所以 <code>(b1 as i32) - (b2 as i32)</code> 是对的——即使字节值大于 127，也不会被当成负数。</p>
+<h3 id="完整实现">完整实现<a hidden class="anchor" aria-hidden="true" href="#完整实现">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="cp">#![cfg_attr(not(test), no_std)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#![allow(unused_variables)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">ptr</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 复制 n 字节，src 与 dst 不得重叠（重叠请用 my_memmove）
+</span></span></span><span class="line"><span class="cl"><span class="sd">///
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// `dst` 和 `src` 必须各自指向至少 n 字节的有效内存。
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[unsafe(no_mangle)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">extern</span><span class="w"> </span><span class="s">&#34;C&#34;</span><span class="w"> </span><span class="k">fn</span> <span class="nf">my_memcpy</span><span class="p">(</span><span class="n">dst</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">src</span>: <span class="o">*</span><span class="k">const</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">n</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">while</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">n</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// SAFETY: 调用方保证 i &lt; n 且指针有效；u8 对齐为 1；
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// ptr::read/write 不创建引用，避免别名与未初始化问题。
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">byte</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">src</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">));</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">ptr</span>::<span class="n">write</span><span class="p">(</span><span class="n">dst</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">),</span><span class="w"> </span><span class="n">byte</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">i</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">dst</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 把 dst 起始的 n 字节设为 c
+</span></span></span><span class="line"><span class="cl"><span class="sd">///
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// `dst` 必须指向至少 n 字节的有效可写内存。
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[unsafe(no_mangle)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">extern</span><span class="w"> </span><span class="s">&#34;C&#34;</span><span class="w"> </span><span class="k">fn</span> <span class="nf">my_memset</span><span class="p">(</span><span class="n">dst</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">c</span>: <span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">n</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">while</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">n</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">write</span><span class="p">(</span><span class="n">dst</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">),</span><span class="w"> </span><span class="n">c</span><span class="p">)</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">i</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">dst</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 复制 n 字节，正确处理重叠区域
+</span></span></span><span class="line"><span class="cl"><span class="sd">///
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// `dst` 和 `src` 必须各自指向至少 n 字节的有效内存。
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[unsafe(no_mangle)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">extern</span><span class="w"> </span><span class="s">&#34;C&#34;</span><span class="w"> </span><span class="k">fn</span> <span class="nf">my_memmove</span><span class="p">(</span><span class="n">dst</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">src</span>: <span class="o">*</span><span class="k">const</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">n</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="n">dst</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="n">src</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// 目标在源之后：从尾向头拷，避免覆盖尚未读取的数据
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">n</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">while</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">i</span><span class="w"> </span><span class="o">-=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="kd">let</span><span class="w"> </span><span class="n">byte</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">src</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">));</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">ptr</span>::<span class="n">write</span><span class="p">(</span><span class="n">dst</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">),</span><span class="w"> </span><span class="n">byte</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">while</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">n</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="kd">let</span><span class="w"> </span><span class="n">byte</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">src</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">));</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">ptr</span>::<span class="n">write</span><span class="p">(</span><span class="n">dst</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">),</span><span class="w"> </span><span class="n">byte</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">i</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">dst</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 返回以 NUL 结尾的字符串长度（不含结尾的 0）
+</span></span></span><span class="line"><span class="cl"><span class="sd">///
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// `s` 必须指向有效的以 NUL 结尾的字节串。
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[unsafe(no_mangle)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">extern</span><span class="w"> </span><span class="s">&#34;C&#34;</span><span class="w"> </span><span class="k">fn</span> <span class="nf">my_strlen</span><span class="p">(</span><span class="n">s</span>: <span class="o">*</span><span class="k">const</span><span class="w"> </span><span class="kt">u8</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">usize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">cnt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">while</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">s</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">cnt</span><span class="p">))</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">cnt</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">cnt</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 比较两个以 NUL 结尾的字符串
+</span></span></span><span class="line"><span class="cl"><span class="sd">///
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// `s1`、`s2` 必须指向有效的以 NUL 结尾的字节串。
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[unsafe(no_mangle)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">extern</span><span class="w"> </span><span class="s">&#34;C&#34;</span><span class="w"> </span><span class="k">fn</span> <span class="nf">my_strcmp</span><span class="p">(</span><span class="n">s1</span>: <span class="o">*</span><span class="k">const</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">s2</span>: <span class="o">*</span><span class="k">const</span><span class="w"> </span><span class="kt">u8</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">i32</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">loop</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="p">(</span><span class="n">b1</span><span class="p">,</span><span class="w"> </span><span class="n">b2</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">(</span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">s1</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">)),</span><span class="w"> </span><span class="n">ptr</span>::<span class="n">read</span><span class="p">(</span><span class="n">s2</span><span class="p">.</span><span class="n">add</span><span class="p">(</span><span class="n">i</span><span class="p">)))</span><span class="w"> </span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="n">b1</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">b2</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">b1</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">i32</span><span class="p">)</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="p">(</span><span class="n">b2</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">i32</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="n">b1</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">i</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h2 id="三bump-分配器最简堆分配">三、Bump 分配器：最简堆分配<a hidden class="anchor" aria-hidden="true" href="#三bump-分配器最简堆分配">#</a></h2>
+<h3 id="知识点-1对齐计算">知识点 1：对齐计算<a hidden class="anchor" aria-hidden="true" href="#知识点-1对齐计算">#</a></h3>
+<p><code>align_up(addr, align) = (addr + align - 1) &amp; !(align - 1)</code> 这个公式依赖 <code>align</code> 是 2 的幂——<code>Layout::align()</code> 保证了这一点。用位运算而非乘法/除法，效率更高。</p>
+<h3 id="知识点-2溢出检查不能省">知识点 2：溢出检查不能省<a hidden class="anchor" aria-hidden="true" href="#知识点-2溢出检查不能省">#</a></h3>
+<p><code>addr + align - 1</code> 和 <code>aligned + size</code> 都可能溢出 <code>usize</code>。生产代码里用 <code>checked_add</code>，溢出就返回 <code>null_mut()</code>（分配失败），而不是静默回绕到一个错误地址。</p>
+<h3 id="知识点-3cas-循环应对并发">知识点 3：CAS 循环应对并发<a hidden class="anchor" aria-hidden="true" href="#知识点-3cas-循环应对并发">#</a></h3>
+<p><code>next</code> 是 <code>AtomicUsize</code>。多个线程同时分配时，先各自读 <code>current</code>、算出各自的 <code>alloc_end</code>，然后 CAS 更新。<strong>只有一个线程的 CAS 会成功</strong>；失败的线程拿到 <code>Err(actual)</code>，用这个新值作为 <code>current</code> 重试。这就是&quot;无锁分配&quot;的核心。</p>
+<h3 id="知识点-4dealloc-是空操作">知识点 4：dealloc 是空操作<a hidden class="anchor" aria-hidden="true" href="#知识点-4dealloc-是空操作">#</a></h3>
+<p>Bump allocator 的定义就是&quot;只前进，不回收&quot;，所以 <code>dealloc</code> 什么都不做。<code>reset()</code> 把 <code>next</code> 拨回 <code>heap_start</code>，相当于一次性释放所有内存——这是它的主要回收方式。</p>
+<h3 id="完整实现-1">完整实现<a hidden class="anchor" aria-hidden="true" href="#完整实现-1">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="cp">#![cfg_attr(not(test), no_std)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">alloc</span>::<span class="p">{</span><span class="n">GlobalAlloc</span><span class="p">,</span><span class="w"> </span><span class="n">Layout</span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">ptr</span>::<span class="n">null_mut</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">sync</span>::<span class="n">atomic</span>::<span class="p">{</span><span class="n">AtomicUsize</span><span class="p">,</span><span class="w"> </span><span class="n">Ordering</span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span> <span class="nc">BumpAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">heap_start</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">heap_end</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">next</span>: <span class="nc">AtomicUsize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">impl</span><span class="w"> </span><span class="n">BumpAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// `heap_start..heap_end` 必须是有效可读写的内存区域，
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 且在此分配器生命周期内不能被其他代码使用。
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">new</span><span class="p">(</span><span class="n">heap_start</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">heap_end</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nc">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">heap_start</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">heap_end</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">next</span>: <span class="nc">AtomicUsize</span>::<span class="n">new</span><span class="p">(</span><span class="n">heap_start</span><span class="p">),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 重置分配器（一次性释放所有已分配内存）
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">reset</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">self</span><span class="p">.</span><span class="n">next</span><span class="p">.</span><span class="n">store</span><span class="p">(</span><span class="bp">self</span><span class="p">.</span><span class="n">heap_start</span><span class="p">,</span><span class="w"> </span><span class="n">Ordering</span>::<span class="n">SeqCst</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="n">GlobalAlloc</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">BumpAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">alloc</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">layout</span>: <span class="nc">Layout</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">align</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout</span><span class="p">.</span><span class="n">align</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout</span><span class="p">.</span><span class="n">size</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">current</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">next</span><span class="p">.</span><span class="n">load</span><span class="p">(</span><span class="n">Ordering</span>::<span class="n">Relaxed</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">loop</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="c1">// 1. 向上对齐到 align（Layout 保证 align 是 2 的幂）
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">remainder</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">current</span><span class="w"> </span><span class="o">%</span><span class="w"> </span><span class="n">align</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">alloc_start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="n">remainder</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">current</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="k">match</span><span class="w"> </span><span class="n">current</span><span class="p">.</span><span class="n">checked_add</span><span class="p">(</span><span class="n">align</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">remainder</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                    </span><span class="nb">Some</span><span class="p">(</span><span class="n">aligned</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">aligned</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                    </span><span class="nb">None</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">null_mut</span><span class="p">(),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="c1">// 2. 计算结束地址，检查溢出与越界
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">alloc_end</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">match</span><span class="w"> </span><span class="n">alloc_start</span><span class="p">.</span><span class="n">checked_add</span><span class="p">(</span><span class="n">size</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">Some</span><span class="p">(</span><span class="n">end</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">end</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">None</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">null_mut</span><span class="p">(),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="n">alloc_end</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">heap_end</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="k">return</span><span class="w"> </span><span class="n">null_mut</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="c1">// 3. CAS 推进 next；失败说明被抢先，用实际值重试
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">match</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">next</span><span class="p">.</span><span class="n">compare_exchange_weak</span><span class="p">(</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">current</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">alloc_end</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">Ordering</span>::<span class="n">AcqRel</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">Ordering</span>::<span class="n">Acquire</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">Ok</span><span class="p">(</span><span class="n">_</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">alloc_start</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">Err</span><span class="p">(</span><span class="n">actual</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">current</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">actual</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">dealloc</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">_ptr</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">_layout</span>: <span class="nc">Layout</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// Bump allocator 不回收单个对象
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h2 id="四自由链表分配器回收与复用">四、自由链表分配器：回收与复用<a hidden class="anchor" aria-hidden="true" href="#四自由链表分配器回收与复用">#</a></h2>
+<h3 id="知识点-1侵入式链表">知识点 1：侵入式链表<a hidden class="anchor" aria-hidden="true" href="#知识点-1侵入式链表">#</a></h3>
+<p><code>FreeBlock</code> 结构体直接存放在<strong>被释放的那块内存自身的开头</strong>：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">free_list → [size|next] → [size|next] → null
+</span></span><span class="line"><span class="cl">              ↑ 这些头信息就写在已释放块的内存里
+</span></span></code></pre></div><p>这样做不需要额外的元数据数组，代价是&quot;块至少要装得下 <code>FreeBlock</code> 头&quot;，所以 <code>alloc</code> 里 <code>size</code> 和 <code>align</code> 都要和 <code>size_of::&lt;FreeBlock&gt;()</code> / <code>align_of::&lt;FreeBlock&gt;()</code> 取 <code>max</code>。</p>
+<h3 id="知识点-2first-fit-与-bump-兜底">知识点 2：first-fit 与 bump 兜底<a hidden class="anchor" aria-hidden="true" href="#知识点-2first-fit-与-bump-兜底">#</a></h3>
+<p>分配时先遍历链表，找第一个满足&quot;对齐后能装下且地址对齐合适&quot;的块，把它从链表中摘下返回；找不到再从 bump 区域按练习三的逻辑分配。<code>dealloc</code> 时把块头写到指针处，<code>next</code> 指向当前链表头，再把链表头更新为该块——头插法，O(1)。</p>
+<h3 id="知识点-3cfgtest-下的锁策略">知识点 3：<code>cfg(test)</code> 下的锁策略<a hidden class="anchor" aria-hidden="true" href="#知识点-3cfgtest-下的锁策略">#</a></h3>
+<p>测试环境里 <code>free_list</code> 用 <code>Mutex&lt;*mut FreeBlock&gt;</code> 保护，因为测试是多线程跑的；<code>not(test)</code> 下用 <code>UnsafeCell&lt;*mut FreeBlock&gt;</code>，因为 <code>no_std</code> 里没有 <code>Mutex</code>。两个 <code>free_list_head</code> / <code>set_free_list_head</code> 辅助方法屏蔽了差异，让 <code>alloc</code>/<code>dealloc</code> 逻辑保持统一。</p>
+<h3 id="知识点-4这里为什么能复用同一地址">知识点 4：这里为什么能复用同一地址<a hidden class="anchor" aria-hidden="true" href="#知识点-4这里为什么能复用同一地址">#</a></h3>
+<p><code>test_dealloc_and_reuse</code> 断言释放后再分配拿到同一指针。原因正是头插法：刚释放的块在链表头，下次 first-fit 第一个就命中它。</p>
+<h3 id="完整实现-2">完整实现<a hidden class="anchor" aria-hidden="true" href="#完整实现-2">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="cp">#![cfg_attr(not(test), no_std)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">alloc</span>::<span class="p">{</span><span class="n">GlobalAlloc</span><span class="p">,</span><span class="w"> </span><span class="n">Layout</span><span class="p">};</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">ptr</span>::<span class="n">null_mut</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">core</span>::<span class="n">sync</span>::<span class="n">atomic</span>::<span class="n">Ordering</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">struct</span> <span class="nc">FreeBlock</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">size</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">next</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span> <span class="nc">FreeListAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">heap_start</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">heap_end</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">bump_next</span>: <span class="nc">core</span>::<span class="n">sync</span>::<span class="n">atomic</span>::<span class="n">AtomicUsize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">free_list</span>: <span class="nc">std</span>::<span class="n">sync</span>::<span class="n">Mutex</span><span class="o">&lt;*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">free_list</span>: <span class="nc">core</span>::<span class="n">cell</span>::<span class="n">UnsafeCell</span><span class="o">&lt;*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="nb">Send</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="nb">Sync</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="nb">Send</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="nb">Sync</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">impl</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// # Safety
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// `heap_start..heap_end` 必须是有效可读写的内存区域。
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">new</span><span class="p">(</span><span class="n">heap_start</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">heap_end</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nc">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">heap_start</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">heap_end</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">bump_next</span>: <span class="nc">core</span>::<span class="n">sync</span>::<span class="n">atomic</span>::<span class="n">AtomicUsize</span>::<span class="n">new</span><span class="p">(</span><span class="n">heap_start</span><span class="p">),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">free_list</span>: <span class="nc">std</span>::<span class="n">sync</span>::<span class="n">Mutex</span>::<span class="n">new</span><span class="p">(</span><span class="n">null_mut</span><span class="p">()),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">free_list</span>: <span class="nc">core</span>::<span class="n">cell</span>::<span class="n">UnsafeCell</span>::<span class="n">new</span><span class="p">(</span><span class="n">null_mut</span><span class="p">()),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">free_list_head</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="o">*</span><span class="bp">self</span><span class="p">.</span><span class="n">free_list</span><span class="p">.</span><span class="n">lock</span><span class="p">().</span><span class="n">unwrap</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(test)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">set_free_list_head</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">head</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="o">*</span><span class="bp">self</span><span class="p">.</span><span class="n">free_list</span><span class="p">.</span><span class="n">lock</span><span class="p">().</span><span class="n">unwrap</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">head</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">free_list_head</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">*</span><span class="bp">self</span><span class="p">.</span><span class="n">free_list</span><span class="p">.</span><span class="n">get</span><span class="p">()</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="cp">#[cfg(not(test))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">set_free_list_head</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">head</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">*</span><span class="bp">self</span><span class="p">.</span><span class="n">free_list</span><span class="p">.</span><span class="n">get</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">head</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">unsafe</span><span class="w"> </span><span class="k">impl</span><span class="w"> </span><span class="n">GlobalAlloc</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FreeListAllocator</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">alloc</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">layout</span>: <span class="nc">Layout</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout</span><span class="p">.</span><span class="n">size</span><span class="p">().</span><span class="n">max</span><span class="p">(</span><span class="n">core</span>::<span class="n">mem</span>::<span class="n">size_of</span>::<span class="o">&lt;</span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">());</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">align</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout</span><span class="p">.</span><span class="n">align</span><span class="p">().</span><span class="n">max</span><span class="p">(</span><span class="n">core</span>::<span class="n">mem</span>::<span class="n">align_of</span>::<span class="o">&lt;</span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">());</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// Step 1: first-fit 遍历空闲链表
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">prev</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="n">FreeBlock</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">null_mut</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">curr</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">free_list_head</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">while</span><span class="w"> </span><span class="o">!</span><span class="n">curr</span><span class="p">.</span><span class="n">is_null</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">addr</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">curr</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="n">addr</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">align</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="o">!</span><span class="p">(</span><span class="n">align</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="n">addr</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="n">curr</span><span class="p">).</span><span class="n">size</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="c1">// 摘下 curr
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="k">if</span><span class="w"> </span><span class="n">prev</span><span class="p">.</span><span class="n">is_null</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                    </span><span class="bp">self</span><span class="p">.</span><span class="n">set_free_list_head</span><span class="p">((</span><span class="o">*</span><span class="n">curr</span><span class="p">).</span><span class="n">next</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                    </span><span class="p">(</span><span class="o">*</span><span class="n">prev</span><span class="p">).</span><span class="n">next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="n">curr</span><span class="p">).</span><span class="n">next</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="k">return</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">prev</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">curr</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">curr</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="n">curr</span><span class="p">).</span><span class="n">next</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="c1">// Step 2: 链表没有合适块，从 bump 区域分配
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">current</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">bump_next</span><span class="p">.</span><span class="n">load</span><span class="p">(</span><span class="n">Ordering</span>::<span class="n">Relaxed</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">loop</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="n">current</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">align</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="o">!</span><span class="p">(</span><span class="n">align</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">end</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">size</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="n">end</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">heap_end</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="k">return</span><span class="w"> </span><span class="n">null_mut</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="k">match</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">bump_next</span><span class="p">.</span><span class="n">compare_exchange_weak</span><span class="p">(</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">current</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">end</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">Ordering</span>::<span class="n">AcqRel</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="n">Ordering</span>::<span class="n">Acquire</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">Ok</span><span class="p">(</span><span class="n">_</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">aligned</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="nb">Err</span><span class="p">(</span><span class="n">actual</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">current</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">actual</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">dealloc</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">ptr</span>: <span class="o">*</span><span class="k">mut</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="n">layout</span>: <span class="nc">Layout</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">layout</span><span class="p">.</span><span class="n">size</span><span class="p">().</span><span class="n">max</span><span class="p">(</span><span class="n">core</span>::<span class="n">mem</span>::<span class="n">size_of</span>::<span class="o">&lt;</span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">());</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">block</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ptr</span><span class="p">.</span><span class="n">cast</span>::<span class="o">&lt;</span><span class="n">FreeBlock</span><span class="o">&gt;</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">block</span><span class="p">.</span><span class="n">write</span><span class="p">(</span><span class="n">FreeBlock</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">size</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">next</span>: <span class="nc">self</span><span class="p">.</span><span class="n">free_list_head</span><span class="p">(),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">});</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">self</span><span class="p">.</span><span class="n">set_free_list_head</span><span class="p">(</span><span class="n">block</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><blockquote>
+<p><strong>工程边界</strong>：这是一个教学用最小实现，不做块合并（coalescing）——相邻的两个空闲块不会被合并成大块，长期运行会产生碎片。真实分配器（如 <code>dlmalloc</code>）还要处理分割、合并、按大小分箱等策略。</p>
+</blockquote>
+<h2 id="五系统调用封装跨架构-abi-与内联汇编">五、系统调用封装：跨架构 ABI 与内联汇编<a hidden class="anchor" aria-hidden="true" href="#五系统调用封装跨架构-abi-与内联汇编">#</a></h2>
+<h3 id="知识点-1不同架构的调用约定">知识点 1：不同架构的调用约定<a hidden class="anchor" aria-hidden="true" href="#知识点-1不同架构的调用约定">#</a></h3>
+<p>用户态请求内核服务要靠一条特殊指令陷入内核态，但不同架构差异很大：</p>
+<table>
+	<thead>
+			<tr>
+					<th>架构</th>
+					<th>指令</th>
+					<th>调用号寄存器</th>
+					<th>返回寄存器</th>
+					<th>参数寄存器</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>x86_64</td>
+					<td><code>syscall</code></td>
+					<td>rax</td>
+					<td>rax</td>
+					<td>rdi, rsi, rdx, r10, r8, r9</td>
+			</tr>
+			<tr>
+					<td>aarch64</td>
+					<td><code>svc #0</code></td>
+					<td>x8</td>
+					<td>x0</td>
+					<td>x0..x5</td>
+			</tr>
+			<tr>
+					<td>riscv64</td>
+					<td><code>ecall</code></td>
+					<td>a7</td>
+					<td>a0</td>
+					<td>a0..a5</td>
+			</tr>
+	</tbody>
+</table>
+<p>x86_64 的 <code>syscall</code> 指令还会破坏 <code>rcx</code> 和 <code>r11</code>，必须在内联汇编里告诉编译器，否则它可能把重要变量放在这两个寄存器里。</p>
+<h3 id="知识点-2系统调用号不跨架构统一">知识点 2：系统调用号不跨架构统一<a hidden class="anchor" aria-hidden="true" href="#知识点-2系统调用号不跨架构统一">#</a></h3>
+<p>x86_64 的 <code>write=1, read=0, close=3, exit=60</code>，而 aarch64/riscv64 共用 asm-generic 表：<code>write=64, read=63, close=57, exit=93</code>。题目第一问就是把这些事实填进 <code>SyscallABI</code> 结构体，这部分测试在任何平台上都能跑。</p>
+<h3 id="知识点-3inlateout-的含义">知识点 3：<code>inlateout</code> 的含义<a hidden class="anchor" aria-hidden="true" href="#知识点-3inlateout-的含义">#</a></h3>
+<p><code>inlateout(&quot;rax&quot;) id as isize =&gt; ret</code> 表示 <code>rax</code> 既是输入（放调用号）又是输出（接返回值）。<code>in</code> 表示纯输入，<code>lateout</code> 表示&quot;指令执行后期才被写入的输出&quot;——正好描述被 <code>syscall</code> 破坏的 <code>rcx</code>/<code>r11</code>。</p>
+<h3 id="知识点-4返回值语义与-exit-的特殊性">知识点 4：返回值语义与 <code>exit</code> 的特殊性<a hidden class="anchor" aria-hidden="true" href="#知识点-4返回值语义与-exit-的特殊性">#</a></h3>
+<p>Linux 系统调用返回负数表示错误（<code>-errno</code>），所以 <code>test_sys_write_invalid_fd</code> 断言 <code>ret &lt; 0</code>。<code>exit</code> 永不返回，但编译器不知道这一点，所以系统调用之后要补一个 <code>loop {}</code> 让函数满足 <code>-&gt; !</code> 的签名。</p>
+<h3 id="完整实现-3">完整实现<a hidden class="anchor" aria-hidden="true" href="#完整实现-3">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="cp">#![cfg_attr(not(test), no_std)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 描述某个架构的 Linux 系统调用 ABI
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span> <span class="nc">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">arch</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">instruction</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">id_reg</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">ret_reg</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">arg_regs</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="p">[</span><span class="o">&amp;</span><span class="nb">&#39;static</span><span class="w"> </span><span class="kt">str</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">clobbered</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="p">[</span><span class="o">&amp;</span><span class="nb">&#39;static</span><span class="w"> </span><span class="kt">str</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">sys_write</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">sys_read</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">sys_close</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">sys_exit</span>: <span class="kt">usize</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">x86_64_abi</span><span class="p">()</span><span class="w"> </span>-&gt; <span class="nc">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arch</span>: <span class="s">&#34;x86_64&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">instruction</span>: <span class="s">&#34;syscall&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">id_reg</span>: <span class="s">&#34;rax&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">ret_reg</span>: <span class="s">&#34;rax&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arg_regs</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="s">&#34;rdi&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;rsi&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;rdx&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;r10&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;r8&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;r9&#34;</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">clobbered</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="s">&#34;rcx&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;r11&#34;</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_write</span>: <span class="mi">1</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_read</span>: <span class="mi">0</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_close</span>: <span class="mi">3</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_exit</span>: <span class="mi">60</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">aarch64_abi</span><span class="p">()</span><span class="w"> </span>-&gt; <span class="nc">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arch</span>: <span class="s">&#34;aarch64&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">instruction</span>: <span class="s">&#34;svc #0&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">id_reg</span>: <span class="s">&#34;x8&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">ret_reg</span>: <span class="s">&#34;x0&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arg_regs</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="s">&#34;x0&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;x1&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;x2&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;x3&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;x4&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;x5&#34;</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">clobbered</span>: <span class="kp">&amp;</span><span class="p">[],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_write</span>: <span class="mi">64</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_read</span>: <span class="mi">63</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_close</span>: <span class="mi">57</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_exit</span>: <span class="mi">93</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">riscv64_abi</span><span class="p">()</span><span class="w"> </span>-&gt; <span class="nc">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">SyscallABI</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arch</span>: <span class="s">&#34;riscv64&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">instruction</span>: <span class="s">&#34;ecall&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">id_reg</span>: <span class="s">&#34;a7&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">ret_reg</span>: <span class="s">&#34;a0&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">arg_regs</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="s">&#34;a0&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;a1&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;a2&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;a3&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;a4&#34;</span><span class="p">,</span><span class="w"> </span><span class="s">&#34;a5&#34;</span><span class="p">],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">clobbered</span>: <span class="kp">&amp;</span><span class="p">[],</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_write</span>: <span class="mi">64</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_read</span>: <span class="mi">63</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_close</span>: <span class="mi">57</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">sys_exit</span>: <span class="mi">93</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="c1">// ---- 真实系统调用（条件编译，只在对应平台生效） ----
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(all(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">, target_os = </span><span class="s">&#34;linux&#34;</span><span class="cp">))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">syscall3</span><span class="p">(</span><span class="n">id</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg0</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg1</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg2</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">ret</span>: <span class="kt">isize</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">core</span>::<span class="n">arch</span>::<span class="fm">asm!</span><span class="p">(</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="s">&#34;syscall&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">inlateout</span><span class="p">(</span><span class="s">&#34;rax&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">isize</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">ret</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;rdi&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg0</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;rsi&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg1</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;rdx&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg2</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">lateout</span><span class="p">(</span><span class="s">&#34;rcx&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">_</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">lateout</span><span class="p">(</span><span class="s">&#34;r11&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">_</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">options</span><span class="p">(</span><span class="n">nostack</span><span class="p">),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">ret</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(all(target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">, target_os = </span><span class="s">&#34;linux&#34;</span><span class="cp">))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">syscall3</span><span class="p">(</span><span class="n">id</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg0</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg1</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">arg2</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">ret</span>: <span class="kt">isize</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">core</span>::<span class="n">arch</span>::<span class="fm">asm!</span><span class="p">(</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="s">&#34;svc #0&#34;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;x8&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">inlateout</span><span class="p">(</span><span class="s">&#34;x0&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg0</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">isize</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">ret</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;x1&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg1</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">in</span><span class="p">(</span><span class="s">&#34;x2&#34;</span><span class="p">)</span><span class="w"> </span><span class="n">arg2</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">options</span><span class="p">(</span><span class="n">nostack</span><span class="p">),</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">ret</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(target_os = </span><span class="s">&#34;linux&#34;</span><span class="cp">))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">unsafe</span><span class="w"> </span><span class="k">fn</span> <span class="nf">syscall3</span><span class="p">(</span><span class="n">_id</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">_arg0</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">_arg1</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">_arg2</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="fm">panic!</span><span class="p">(</span><span class="s">&#34;syscall3 is only available on Linux&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_WRITE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_READ</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_CLOSE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_EXIT</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">60</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_WRITE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">64</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_READ</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">63</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_CLOSE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">57</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_EXIT</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">93</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(any(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">, target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_WRITE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(any(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">, target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_READ</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(any(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">, target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_CLOSE</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="cp">#[cfg(not(any(target_arch = </span><span class="s">&#34;x86_64&#34;</span><span class="cp">, target_arch = </span><span class="s">&#34;aarch64&#34;</span><span class="cp">)))]</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">const</span><span class="w"> </span><span class="no">NATIVE_SYS_EXIT</span>: <span class="kt">usize</span> <span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">sys_write</span><span class="p">(</span><span class="n">fd</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">syscall3</span><span class="p">(</span><span class="no">NATIVE_SYS_WRITE</span><span class="p">,</span><span class="w"> </span><span class="n">fd</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span><span class="p">.</span><span class="n">as_ptr</span><span class="p">()</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span><span class="p">.</span><span class="n">len</span><span class="p">())</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">sys_read</span><span class="p">(</span><span class="n">fd</span>: <span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span>: <span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">syscall3</span><span class="p">(</span><span class="no">NATIVE_SYS_READ</span><span class="p">,</span><span class="w"> </span><span class="n">fd</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span><span class="p">.</span><span class="n">as_mut_ptr</span><span class="p">()</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span><span class="p">.</span><span class="n">len</span><span class="p">())</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">sys_close</span><span class="p">(</span><span class="n">fd</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">isize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">syscall3</span><span class="p">(</span><span class="no">NATIVE_SYS_CLOSE</span><span class="p">,</span><span class="w"> </span><span class="n">fd</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">sys_exit</span><span class="p">(</span><span class="n">code</span>: <span class="kt">i32</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="o">!</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">unsafe</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">syscall3</span><span class="p">(</span><span class="no">NATIVE_SYS_EXIT</span><span class="p">,</span><span class="w"> </span><span class="n">code</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">loop</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><blockquote>
+<p><strong>工程边界</strong>：<code>options(nostack)</code> 是因为系统调用不依赖栈；但不要加 <code>options(nomem)</code>——<code>write</code> 确实要读你传入的内存缓冲区。ABI 结构体测试跨平台可跑，真实系统调用测试只在 Linux 上生效，所以在 macOS 上开发时先让 ABI 测试全绿，再上虚拟机验证真调用。</p>
+</blockquote>
+<h2 id="六fd-表内核文件描述符的数据结构">六、fd 表：内核文件描述符的数据结构<a hidden class="anchor" aria-hidden="true" href="#六fd-表内核文件描述符的数据结构">#</a></h2>
+<h3 id="知识点-1这题不是-no_std">知识点 1：这题不是 no_std<a hidden class="anchor" aria-hidden="true" href="#知识点-1这题不是-no_std">#</a></h3>
+<p>注意这个文件的源码里直接 <code>use std::sync::Arc</code>，没有 <code>#![no_std]</code>。它放在这个目录里是为了练习&quot;内核中真实存在的数据结构&quot;，但用 <code>std</code> 让测试更容易写。<code>Arc</code> 不在 <code>core</code> 里，所以这题本质上是一个用户态实现的内核概念模型。</p>
+<h3 id="知识点-2arcdyn-file-的双重身份">知识点 2：<code>Arc&lt;dyn File&gt;</code> 的双重身份<a hidden class="anchor" aria-hidden="true" href="#知识点-2arcdyn-file-的双重身份">#</a></h3>
+<ul>
+<li><code>dyn File</code> 是 trait 对象：任何实现 <code>File</code> 的类型（普通文件、管道、socket）都能放进来，通过虚表动态派发。</li>
+<li><code>Arc</code> 是引用计数指针：fd 表持有一份，<code>get()</code> 返回给调用方的又是一份；只有所有 <code>Arc</code> 都 drop 了，底层对象才真正释放。</li>
+</ul>
+<p><code>File: Send + Sync</code> 是因为 <code>Arc</code> 可能跨线程共享，标准库要求内部类型能安全跨线程。</p>
+<h3 id="知识点-3vecoptiont-作为稀疏表">知识点 3：<code>Vec&lt;Option&lt;T&gt;&gt;</code> 作为稀疏表<a hidden class="anchor" aria-hidden="true" href="#知识点-3vecoptiont-作为稀疏表">#</a></h3>
+<p>数组下标就是 fd 编号，<code>Some(file)</code> 表示占用，<code>None</code> 表示空闲。这样&quot;找最小空闲 fd&quot;就是 <code>position(Option::is_none)</code>，非常自然。</p>
+<h3 id="知识点-4close-用-none-而不是-remove">知识点 4：close 用 <code>None</code> 而不是 <code>remove</code><a hidden class="anchor" aria-hidden="true" href="#知识点-4close-用-none-而不是-remove">#</a></h3>
+<p>如果用 <code>Vec::remove(fd)</code>，后面所有 fd 的编号都会前移，之前发给用户的 fd 全部失效。设为 <code>None</code> 才能保持编号稳定，也才能实现&quot;最小空槽复用&quot;。</p>
+<h3 id="完整实现-4">完整实现<a hidden class="anchor" aria-hidden="true" href="#完整实现-4">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">use</span><span class="w"> </span><span class="n">std</span>::<span class="n">sync</span>::<span class="n">Arc</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 文件抽象：内核中的普通文件、管道、socket 都实现它
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">trait</span><span class="w"> </span><span class="n">File</span>: <span class="nb">Send</span> <span class="o">+</span><span class="w"> </span><span class="nb">Sync</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">read</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span>: <span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="kt">isize</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">write</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">buf</span>: <span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span>-&gt; <span class="kt">isize</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="sd">/// 文件描述符表
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span> <span class="nc">FdTable</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">entries</span>: <span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Arc</span><span class="o">&lt;</span><span class="k">dyn</span><span class="w"> </span><span class="n">File</span><span class="o">&gt;&gt;&gt;</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">impl</span><span class="w"> </span><span class="n">FdTable</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">new</span><span class="p">()</span><span class="w"> </span>-&gt; <span class="nc">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">Self</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">entries</span>: <span class="nb">Vec</span>::<span class="n">new</span><span class="p">()</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 分配 fd：优先复用最小空闲槽，否则追加到末尾
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">alloc</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">file</span>: <span class="nc">Arc</span><span class="o">&lt;</span><span class="k">dyn</span><span class="w"> </span><span class="n">File</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">usize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">fd</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">iter</span><span class="p">().</span><span class="n">position</span><span class="p">(</span><span class="nb">Option</span>::<span class="n">is_none</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">[</span><span class="n">fd</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">file</span><span class="p">);</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">fd</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">fd</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">len</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">push</span><span class="p">(</span><span class="nb">Some</span><span class="p">(</span><span class="n">file</span><span class="p">));</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">fd</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 获取文件对象；返回克隆的 Arc 供调用方独立持有
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">get</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">fd</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nb">Option</span><span class="o">&lt;</span><span class="n">Arc</span><span class="o">&lt;</span><span class="k">dyn</span><span class="w"> </span><span class="n">File</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="n">fd</span><span class="p">).</span><span class="n">and_then</span><span class="p">(</span><span class="o">|</span><span class="n">slot</span><span class="o">|</span><span class="w"> </span><span class="n">slot</span><span class="p">.</span><span class="n">clone</span><span class="p">())</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 关闭 fd；fd 不存在或已关闭时返回 false
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">close</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">fd</span>: <span class="kt">usize</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">bool</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="k">match</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">get_mut</span><span class="p">(</span><span class="n">fd</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="nb">Some</span><span class="p">(</span><span class="n">slot</span><span class="p">)</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="n">slot</span><span class="p">.</span><span class="n">is_some</span><span class="p">()</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="o">*</span><span class="n">slot</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">None</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">                </span><span class="kc">true</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">            </span><span class="n">_</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="sd">/// 当前占用的 fd 数量
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span> <span class="nf">count</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="kt">usize</span> <span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">self</span><span class="p">.</span><span class="n">entries</span><span class="p">.</span><span class="n">iter</span><span class="p">().</span><span class="n">filter</span><span class="p">(</span><span class="o">|</span><span class="n">slot</span><span class="o">|</span><span class="w"> </span><span class="n">slot</span><span class="p">.</span><span class="n">is_some</span><span class="p">()).</span><span class="n">count</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">impl</span><span class="w"> </span><span class="nb">Default</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">FdTable</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">default</span><span class="p">()</span><span class="w"> </span>-&gt; <span class="nc">Self</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="bp">Self</span>::<span class="n">new</span><span class="p">()</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><p><code>test_write_through_fd</code> 里 <code>f.write(b&quot;hello&quot;)</code> 能工作，是因为 <code>f</code> 是 <code>Arc&lt;dyn File&gt;</code>，通过 Deref 自动解引用到 <code>dyn File</code>，再动态派发到具体实现。</p>
+<h2 id="七工程实践补充建议">七、工程实践补充建议<a hidden class="anchor" aria-hidden="true" href="#七工程实践补充建议">#</a></h2>
+<ul>
+<li><strong>no_std 不等于没有堆</strong>：<code>alloc</code> crate 提供 <code>Box</code>/<code>Vec</code>/<code>String</code>，但必须自己实现 <code>GlobalAlloc</code> 并用 <code>#[global_allocator]</code> 注册。本目录的练习二、三正是这个训练。</li>
+<li><strong><code>#![cfg_attr(not(test), no_std)]</code> 是标准写法</strong>：让库在内核里是 no_std，在测试时借用 std 的测试框架。注意条件编译下数据结构的锁策略也要相应调整（如练习四的 Mutex/UnsafeCell）。</li>
+<li><strong>裸指针代码必须写清 <code># Safety</code></strong>：<code>ptr::read/write</code>、自定义分配器、内联汇编的每一处 unsafe，都要能用一段话证明其前提成立。这既是给-reviewer 看的，也是给自己将来看的。</li>
+<li><strong>优先使用标准库</strong>：真实项目里 <code>Vec</code>、<code>Box</code>、标准分配器远比手写版本成熟。这些练习的价值是理解底层原理，而不是替换标准库。</li>
+<li><strong>内联汇编要如实声明副作用</strong>：漏写 clobber 寄存器会导致编译器把变量放在被破坏的寄存器里，产生极难调试的错误；多加 <code>nomem</code> 之类的选项同样危险。</li>
+<li><strong>fd 表在真实内核里更复杂</strong>：还要处理 dup 共享偏移、文件锁、fork 时的引用继承、close-on-exec 等语义，本练习只建模了最核心的&quot;编号到对象&quot;映射。</li>
+</ul>
+<h2 id="结语">结语<a hidden class="anchor" aria-hidden="true" href="#结语">#</a></h2>
+<p>这五个练习串起来，正是一条从&quot;字节&quot;到&quot;内核资源&quot;的构建链：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">ptr::read/write 手写内存原语
+</span></span><span class="line"><span class="cl">        ↓  用 AtomicUsize + CAS 推进指针
+</span></span><span class="line"><span class="cl">BumpAllocator（只进不退的堆）
+</span></span><span class="line"><span class="cl">        ↓  挂上侵入式链表，实现回收
+</span></span><span class="line"><span class="cl">FreeListAllocator（可复用的堆）
+</span></span><span class="line"><span class="cl">        ↓  用内联汇编陷入内核
+</span></span><span class="line"><span class="cl">sys_write / sys_read / sys_close / sys_exit
+</span></span><span class="line"><span class="cl">        ↓  用状态表管理打开的文件
+</span></span><span class="line"><span class="cl">FdTable（Arc&lt;dyn File&gt; 稀疏表）
+</span></span></code></pre></div><p>理解这条链之后，再看内核里的 slab 分配器、系统调用表和文件子系统，你会发现它们无非是在这些原型上增加了并发保护、碎片治理、缓存局部性和更丰富的语义。底层原理，你已经掌握了。</p>
+
+
+  </div>
+
+  <footer class="post-footer">
+    <ul class="post-tags">
+      <li><a href="http://localhost:1313/tags/no_std/">No_std</a></li>
+      <li><a href="http://localhost:1313/tags/%E5%86%85%E5%AD%98%E5%88%86%E9%85%8D/">内存分配</a></li>
+      <li><a href="http://localhost:1313/tags/%E7%B3%BB%E7%BB%9F%E8%B0%83%E7%94%A8/">系统调用</a></li>
+      <li><a href="http://localhost:1313/tags/%E6%96%87%E4%BB%B6%E6%8F%8F%E8%BF%B0%E7%AC%A6/">文件描述符</a></li>
+      <li><a href="http://localhost:1313/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/">操作系统</a></li>
+    </ul>
+<nav class="paginav">
+  <a class="next" href="http://localhost:1313/posts/oscamp-rust03/">
+    <span class="title">Next »</span>
+    <span>Rust: 并发同步原语</span>
+  </a>
+</nav>
+
+  </footer>
+</article>
+    </main>
+    
+<footer class="footer">
+        <span>&copy; 2026 <a href="http://localhost:1313/">Minghan的博客</a></span> · 
+
+    
+    
+    <span>
+        Powered by
+        <a href="https://gohugo.io/?utm_source=papermod" rel="noopener" target="_blank">Hugo</a> &
+        <a href="https://github.com/adityatelange/hugo-PaperMod/" rel="noopener" target="_blank">PaperMod</a>
+    </span>
+</footer>
+<a href="#top" id="top-link" class="top-link hidden" aria-label="go to top" title="Go to Top (Alt + G)" accesskey="g">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevrons-up">
+        <polyline points="17 11 12 6 7 11"></polyline>
+        <polyline points="17 18 12 13 7 18"></polyline>
+    </svg>
+</a><script src="/js/toc-scrollspy.js" defer></script>
+
+<script>
+    let menu = document.getElementById('menu');
+    if (menu) {
+        
+        const scrollPosition = localStorage.getItem("menu-scroll-position");
+        if (scrollPosition) {
+            menu.scrollLeft = parseInt(scrollPosition, 10);
+        }
+        
+        menu.onscroll = function () {
+            localStorage.setItem("menu-scroll-position", menu.scrollLeft);
+        }
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener("click", function (e) {
+            e.preventDefault();
+            var id = this.getAttribute("href").substr(1);
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView({
+                    behavior: "smooth"
+                });
+            } else {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView();
+            }
+            if (id === "top") {
+                history.replaceState(null, null, " ");
+            } else {
+                history.pushState(null, null, `#${id}`);
+            }
+        });
+    });
+
+</script>
+<script>
+    var toplink = document.getElementById("top-link");
+    window.onscroll = function () {
+        const scrollThreshold = window.innerHeight;
+        if (document.body.scrollTop > scrollThreshold || document.documentElement.scrollTop > scrollThreshold) {
+            toplink.classList.remove("hidden");
+        } else {
+            toplink.classList.add("hidden");
+        }
+    };
+
+</script>
+<script>
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        const html = document.querySelector("html");
+        if (html.dataset.theme === "dark") {
+            html.dataset.theme = 'light';
+            localStorage.setItem("pref-theme", 'light');
+        } else {
+            html.dataset.theme = 'dark';
+            localStorage.setItem("pref-theme", 'dark');
+        }
+    })
+
+</script>
+<script>
+    document.querySelectorAll('pre > code').forEach((codeblock) => {
+        const container = codeblock.parentNode.parentNode;
+
+        const copybutton = document.createElement('button');
+        copybutton.classList.add('copy-code');
+        copybutton.innerHTML = 'copy';
+
+        function copyingDone() {
+            copybutton.innerHTML = 'copied!';
+            setTimeout(() => {
+                copybutton.innerHTML = 'copy';
+            }, 2000);
+        }
+
+        copybutton.addEventListener('click', (cb) => {
+            if ('clipboard' in navigator) {
+                navigator.clipboard.writeText(codeblock.textContent);
+                copyingDone();
+                return;
+            }
+
+            const range = document.createRange();
+            range.selectNodeContents(codeblock);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            try {
+                document.execCommand('copy');
+                copyingDone();
+            } catch (e) { };
+            selection.removeRange(range);
+        });
+
+        if (container.classList.contains("highlight")) {
+            container.appendChild(copybutton);
+        } else if (container.parentNode.firstChild == container) {
+            
+        } else if (codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName == "TABLE") {
+            
+            codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(copybutton);
+        } else {
+            
+            codeblock.parentNode.appendChild(copybutton);
+        }
+    });
+</script>
+</body>
+
+</html>

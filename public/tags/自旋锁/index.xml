@@ -6,8 +6,59 @@
     <description>Recent content in 自旋锁 on Minghan的博客</description>
     <generator>Hugo</generator>
     <language>zh-CN</language>
-    <lastBuildDate>Thu, 05 Nov 2026 16:41:33 +0800</lastBuildDate>
+    <lastBuildDate>Tue, 24 Nov 2026 13:22:51 +0800</lastBuildDate>
     <atom:link href="http://localhost:1313/tags/%E8%87%AA%E6%97%8B%E9%94%81/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Rust: 并发同步原语</title>
+      <link>http://localhost:1313/posts/oscamp-rust03/</link>
+      <pubDate>Tue, 24 Nov 2026 13:22:51 +0800</pubDate>
+      <guid>http://localhost:1313/posts/oscamp-rust03/</guid>
+      <description>&lt;p&gt;在操作系统内核与并发编程中，&amp;ldquo;如何让多个线程安全地共享数据&amp;quot;是绕不开的核心命题。Rust 标准库提供了 &lt;code&gt;Mutex&lt;/code&gt;、&lt;code&gt;RwLock&lt;/code&gt;、&lt;code&gt;Atomic&lt;/code&gt; 等成熟工具，但在 &lt;code&gt;no_std&lt;/code&gt; 的内核环境里，这些设施往往要么不可用，要么需要你自己实现。&lt;/p&gt;
+&lt;p&gt;本文围绕 oscamp 训练营 &lt;code&gt;03_os_concurrency&lt;/code&gt; 目录下的五个练习，完整梳理从&lt;strong&gt;原子操作&lt;/strong&gt;到&lt;strong&gt;读写锁&lt;/strong&gt;的演进链路：每一个练习都在补上一个练习的短板——原子计数器解决&amp;quot;无锁计数&amp;rdquo;，内存序解决&amp;quot;多变量可见性&amp;quot;，自旋锁解决&amp;quot;锁住整块数据&amp;quot;，RAII Guard 解决&amp;quot;忘记解锁&amp;quot;，读写锁解决&amp;quot;读多写少的性能浪费&amp;quot;。每个练习都给出核心知识点、完整实现与工程边界说明。&lt;/p&gt;
+&lt;h2 id=&#34;一知识地图五个练习的能力递进&#34;&gt;一、知识地图：五个练习的能力递进&lt;/h2&gt;
+&lt;table&gt;
+	&lt;thead&gt;
+			&lt;tr&gt;
+					&lt;th&gt;练习&lt;/th&gt;
+					&lt;th&gt;解决的问题&lt;/th&gt;
+					&lt;th&gt;核心机制&lt;/th&gt;
+			&lt;/tr&gt;
+	&lt;/thead&gt;
+	&lt;tbody&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;01_atomic_counter&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;多线程如何安全地改一个数（不用锁）&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;fetch_add&lt;/code&gt; / &lt;code&gt;compare_exchange&lt;/code&gt; + CAS 循环&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;02_atomic_ordering&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;光有原子不够，还要控制可见性与顺序&lt;/td&gt;
+					&lt;td&gt;Release–Acquire 配对、&lt;code&gt;SeqCst&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;03_spinlock&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;很多数据不是一个数，要&amp;quot;锁住整块数据&amp;quot;&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;AtomicBool&lt;/code&gt; + &lt;code&gt;UnsafeCell&lt;/code&gt; + 忙等&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;04_spinlock_guard&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;手动 &lt;code&gt;lock/unlock&lt;/code&gt; 会忘、panic 时不释放&lt;/td&gt;
+					&lt;td&gt;RAII：&lt;code&gt;Deref&lt;/code&gt; / &lt;code&gt;DerefMut&lt;/code&gt; / &lt;code&gt;Drop&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;05_rwlock&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;读多写少时独占锁太浪费&lt;/td&gt;
+					&lt;td&gt;单个 &lt;code&gt;AtomicU32&lt;/code&gt; 位图 + 写者优先&lt;/td&gt;
+			&lt;/tr&gt;
+	&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;这条链路的内在逻辑是：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;原子值 → 可见性 → 锁住数据 → 自动释放 → 并发策略
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;前两个练习打磨&amp;quot;原子操作&amp;quot;本身，后三个练习把它包装成 progressively 更强的数据结构。&lt;/p&gt;
+&lt;h2 id=&#34;二原子计数器cas-与无锁计数&#34;&gt;二、原子计数器：CAS 与无锁计数&lt;/h2&gt;
+&lt;h3 id=&#34;知识点-1fetch_add-返回的是旧值&#34;&gt;知识点 1：&lt;code&gt;fetch_add&lt;/code&gt; 返回的是旧值&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;fetch_add(1, Ordering::Relaxed)&lt;/code&gt; 是原子读-改-写操作，返回的是 &lt;strong&gt;incremented 之前&lt;/strong&gt;的值。这正好满足题目&amp;quot;returns the value before increment&amp;quot;的要求。&lt;/p&gt;</description>
+    </item>
     <item>
       <title>MIT6.1810: Lab6 Lock</title>
       <link>http://localhost:1313/posts/xv6-lab6-lock/</link>

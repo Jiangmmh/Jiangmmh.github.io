@@ -196,6 +196,25 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
+    <h2 class="entry-hint-parent">Rust: 并发同步原语
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>在操作系统内核与并发编程中，“如何让多个线程安全地共享数据&#34;是绕不开的核心命题。Rust 标准库提供了 Mutex、RwLock、Atomic 等成熟工具，但在 no_std 的内核环境里，这些设施往往要么不可用，要么需要你自己实现。
+本文围绕 oscamp 训练营 03_os_concurrency 目录下的五个练习，完整梳理从原子操作到读写锁的演进链路：每一个练习都在补上一个练习的短板——原子计数器解决&#34;无锁计数”，内存序解决&#34;多变量可见性&#34;，自旋锁解决&#34;锁住整块数据&#34;，RAII Guard 解决&#34;忘记解锁&#34;，读写锁解决&#34;读多写少的性能浪费&#34;。每个练习都给出核心知识点、完整实现与工程边界说明。
+一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_atomic_counter 多线程如何安全地改一个数（不用锁） fetch_add / compare_exchange &#43; CAS 循环 02_atomic_ordering 光有原子不够，还要控制可见性与顺序 Release–Acquire 配对、SeqCst 03_spinlock 很多数据不是一个数，要&#34;锁住整块数据&#34; AtomicBool &#43; UnsafeCell &#43; 忙等 04_spinlock_guard 手动 lock/unlock 会忘、panic 时不释放 RAII：Deref / DerefMut / Drop 05_rwlock 读多写少时独占锁太浪费 单个 AtomicU32 位图 &#43; 写者优先 这条链路的内在逻辑是：
+原子值 → 可见性 → 锁住数据 → 自动释放 → 并发策略 前两个练习打磨&#34;原子操作&#34;本身，后三个练习把它包装成 progressively 更强的数据结构。
+二、原子计数器：CAS 与无锁计数 知识点 1：fetch_add 返回的是旧值 fetch_add(1, Ordering::Relaxed) 是原子读-改-写操作，返回的是 incremented 之前的值。这正好满足题目&#34;returns the value before increment&#34;的要求。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-24 13:22:51 +0800 CST'>November 24, 2026</span>&nbsp;·&nbsp;<span>8 min</span>&nbsp;·&nbsp;<span>1551 words</span></footer>
+  <a class="entry-link" aria-label="post link to Rust: 并发同步原语" href="http://localhost:1313/posts/oscamp-rust03/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
     <h2 class="entry-hint-parent">MIT6.1810: Lab6 Lock
     </h2>
   </header>
