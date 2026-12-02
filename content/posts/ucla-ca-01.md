@@ -1,7 +1,7 @@
 ---
 title: "UCLA Computer Architecture Lec1"
 date: '2026-10-15T15:53:21+08:00'
-draft: false
+draft: true
 tags: ["UCLA-CA", "RISC-V"]
 categories: ["Computer Architecture"]
 ---

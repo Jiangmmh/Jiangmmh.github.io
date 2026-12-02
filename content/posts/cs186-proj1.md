@@ -1,7 +1,7 @@
 ---
 title: "UCB CS186 Project 1：SQL "
 date: '2026-11-06T20:57:50+08:00'
-draft: false
+draft: true
 tags: [SQL, UCB-CS186]
 categories: [数据库]
 ---

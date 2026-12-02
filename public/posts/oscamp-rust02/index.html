@@ -5,7 +5,7 @@
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <meta name="robots" content="index, follow">
-<title>Rust: no_std | Minghan的博客</title>
+<title>OSCamp-Rust基础2: no_std | Minghan的博客</title>
 <meta name="keywords" content="no_std, 内存分配, 系统调用, 文件描述符, 操作系统">
 <meta name="description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
 #![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
@@ -138,7 +138,7 @@
 
 <meta property="og:url" content="http://localhost:1313/posts/oscamp-rust02/">
   <meta property="og:site_name" content="Minghan的博客">
-  <meta property="og:title" content="Rust: no_std">
+  <meta property="og:title" content="OSCamp-Rust基础2: no_std">
   <meta property="og:description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
 #![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
 本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从&#34;内存操作&#34;到&#34;内核资源管理&#34;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。
@@ -156,7 +156,7 @@
     <meta property="article:tag" content="操作系统">
 
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Rust: no_std">
+  <meta name="twitter:title" content="OSCamp-Rust基础2: no_std">
   <meta name="twitter:description" content="Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。
 #![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。
 本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从&#34;内存操作&#34;到&#34;内核资源管理&#34;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。
@@ -178,7 +178,7 @@
     {
       "@type": "ListItem",
       "position":  2 ,
-      "name": "Rust: no_std",
+      "name": "OSCamp-Rust基础2: no_std",
       "item": "http://localhost:1313/posts/oscamp-rust02/"
     }
   ]
@@ -188,8 +188,8 @@
 {
   "@context": "https://schema.org",
   "@type": "BlogPosting",
-  "headline": "Rust: no_std",
-  "name": "Rust: no_std",
+  "headline": "OSCamp-Rust基础2: no_std",
+  "name": "OSCamp-Rust基础2: no_std",
   "description": "Rust 的 std 并不是语言本身，而是构建在 core 之上、依赖操作系统的一层库。core 提供 Option、Result、迭代器、原子操作等语言级能力；alloc 提供 Box/Vec/String，但需要你自己接一个全局分配器；std 则在此之上叠加文件、网络、线程、println!、默认 panic 运行时和程序入口。\n#![no_std] 做的事情就是去掉 std，只留下 core（以及可选的 alloc）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。\n本文围绕 oscamp 训练营 02_no_std_dev 目录下的五个练习，完整梳理这条从\u0026quot;内存操作\u0026quot;到\u0026quot;内核资源管理\u0026quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。\n一、知识地图：五个练习的能力递进 练习 解决的问题 核心机制 01_mem_primitives 裸机下没有 libc，怎么拷贝/填充/比较内存 ptr::read/write + 手写循环 02_bump_allocator 怎么从一段静态内存里分配对象 对齐计算 + AtomicUsize CAS 03_free_list_allocator bump 只进不退，怎么回收复用 侵入式链表 + first-fit 04_syscall_wrapper 用户态怎么请求内核服务 跨架构 ABI + 内联汇编 05_fd_table 内核怎么管理进程打开的文件 Vec\u0026lt;Option\u0026lt;Arc\u0026lt;dyn File\u0026gt;\u0026gt;\u0026gt; 这条链路的内在逻辑是：\n内存原语 → bump 分配 → 自由链表 → 系统调用 → fd 表 (操作字节) (造出堆) (回收堆) (请求内核) (管理文件对象) 前两个练习造出\u0026quot;内存能力\u0026quot;，后三个练习接上\u0026quot;内核资源管理能力\u0026quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。\n",
   "keywords": [
     "no_std", "内存分配", "系统调用", "文件描述符", "操作系统"
@@ -303,7 +303,7 @@
     </svg>
 </nav>
     <h1 class="post-title entry-hint-parent">
-      Rust: no_std
+      OSCamp-Rust基础2: no_std
     </h1>
     <div class="post-meta">
 
@@ -1061,9 +1061,13 @@
       <li><a href="http://localhost:1313/tags/%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/">操作系统</a></li>
     </ul>
 <nav class="paginav">
+  <a class="prev" href="http://localhost:1313/posts/oscamp-rust04/">
+    <span class="title">« Prev</span>
+    <span>OSCamp-Rust基础4: 协作式调度</span>
+  </a>
   <a class="next" href="http://localhost:1313/posts/oscamp-rust03/">
     <span class="title">Next »</span>
-    <span>Rust: 并发同步原语</span>
+    <span>OSCamp-Rust基础3: 并发同步原语</span>
   </a>
 </nav>
 

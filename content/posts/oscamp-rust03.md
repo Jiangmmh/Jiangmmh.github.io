@@ -1,7 +1,7 @@
 ---
-title: "Rust: 并发同步原语"
+title: "OSCamp-Rust基础3: 并发同步原语"
 date: '2026-11-24T13:22:51+08:00'
-draft: false
+draft: true
 tags: [并发, 原子操作, 内存序, 自旋锁, 读写锁]
 categories: [Rust, 开源操作系统训练营]
 ---

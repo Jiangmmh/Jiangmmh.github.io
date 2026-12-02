@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>异步编程 on Minghan的博客</title>
+    <link>http://localhost:1313/tags/%E5%BC%82%E6%AD%A5%E7%BC%96%E7%A8%8B/</link>
+    <description>Recent content in 异步编程 on Minghan的博客</description>
+    <generator>Hugo</generator>
+    <language>zh-CN</language>
+    <lastBuildDate>Tue, 24 Nov 2026 21:59:34 +0800</lastBuildDate>
+    <atom:link href="http://localhost:1313/tags/%E5%BC%82%E6%AD%A5%E7%BC%96%E7%A8%8B/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Rust: 异步编程</title>
+      <link>http://localhost:1313/posts/oscamp-rust05/</link>
+      <pubDate>Tue, 24 Nov 2026 21:59:34 +0800</pubDate>
+      <guid>http://localhost:1313/posts/oscamp-rust05/</guid>
+      <description>&lt;p&gt;上一章的绿色线程是&lt;strong&gt;有栈协程&lt;/strong&gt;：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。&lt;code&gt;async/await&lt;/code&gt; 走的是另一条路——&lt;strong&gt;无栈协程&lt;/strong&gt;：编译器把 &lt;code&gt;async fn&lt;/code&gt; 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;05_async_programming&lt;/code&gt; 目录的四个练习，从手写 &lt;code&gt;Future&lt;/code&gt; 一路走到 &lt;code&gt;select!&lt;/code&gt; 竞速。本文以理解为主：重点讲清&amp;quot;异步到底在做什么&amp;quot;，代码只保留最能说明问题的片段。&lt;/p&gt;
+&lt;h2 id=&#34;一知识地图&#34;&gt;一、知识地图&lt;/h2&gt;
+&lt;table&gt;
+	&lt;thead&gt;
+			&lt;tr&gt;
+					&lt;th&gt;练习&lt;/th&gt;
+					&lt;th&gt;理解的核心&lt;/th&gt;
+					&lt;th&gt;关键 API&lt;/th&gt;
+			&lt;/tr&gt;
+	&lt;/thead&gt;
+	&lt;tbody&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;01_basic_future&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;Future 是惰性状态机，poll 三态 + Waker&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;Future::poll&lt;/code&gt;、&lt;code&gt;Poll&lt;/code&gt;、&lt;code&gt;wake_by_ref&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;02_tokio_tasks&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;spawn 立即返回句柄，await 才等待&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;tokio::spawn&lt;/code&gt;、&lt;code&gt;JoinHandle&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;03_async_channel&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;channel 关闭 = 所有 sender drop 且缓冲排空&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;mpsc::channel&lt;/code&gt;、&lt;code&gt;send&lt;/code&gt;/&lt;code&gt;recv&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;04_select_timeout&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;多个 Future 竞速，胜出者返回，其余取消&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;select!&lt;/code&gt;、&lt;code&gt;timeout&lt;/code&gt;&lt;/td&gt;
+			&lt;/tr&gt;
+	&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;四个练习的认知链条：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;h2 id=&#34;二async-的心智模型&#34;&gt;二、async 的心智模型&lt;/h2&gt;
+&lt;h3 id=&#34;1-future-是惰性的&#34;&gt;1. Future 是惰性的&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;async {}&lt;/code&gt; 创建的只是一个&amp;quot;惰性&amp;quot;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-rust&#34; data-lang=&#34;rust&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;pub&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;k&#34;&gt;trait&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;Future&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;w&#34;&gt;    &lt;/span&gt;&lt;span class=&#34;k&#34;&gt;type&lt;/span&gt; &lt;span class=&#34;nc&#34;&gt;Output&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;w&#34;&gt;    &lt;/span&gt;&lt;span class=&#34;k&#34;&gt;fn&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;poll&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;bp&#34;&gt;self&lt;/span&gt;: &lt;span class=&#34;nc&#34;&gt;Pin&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;lt;&amp;amp;&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;mut&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;bp&#34;&gt;Self&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;gt;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;cx&lt;/span&gt;: &lt;span class=&#34;kp&#34;&gt;&amp;amp;&lt;/span&gt;&lt;span class=&#34;nc&#34;&gt;mut&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;Context&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt;&lt;span class=&#34;nb&#34;&gt;&amp;#39;_&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;gt;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;-&amp;gt; &lt;span class=&#34;nc&#34;&gt;Poll&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt;&lt;span class=&#34;bp&#34;&gt;Self&lt;/span&gt;::&lt;span class=&#34;n&#34;&gt;Output&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;gt;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;pub&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;k&#34;&gt;enum&lt;/span&gt; &lt;span class=&#34;nc&#34;&gt;Poll&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;T&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;&amp;gt;&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;Ready&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;T&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;),&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;Pending&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;&lt;code&gt;poll&lt;/code&gt; 问 Future &amp;ldquo;好了没&amp;rdquo;：好了返回 &lt;code&gt;Ready(value)&lt;/code&gt;，没好返回 &lt;code&gt;Pending&lt;/code&gt;。&lt;code&gt;foo.await&lt;/code&gt; 展开后就是一个循环——poll &lt;code&gt;foo&lt;/code&gt;，Pending 就把当前 task 挂起，被唤醒后再 poll。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

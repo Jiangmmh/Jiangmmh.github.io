@@ -196,114 +196,6 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
-    <h2 class="entry-hint-parent">LKD阅读笔记-第五章-系统调用
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、系统调用：用户空间与内核空间的桥梁 1.1 为什么需要系统调用？ 在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。
-这种划分并不是简单的软件组织方式，而是一种重要的安全机制。
-用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：
-读取磁盘文件，需要操作系统提供文件系统和块设备支持。 创建进程，需要操作系统分配资源并建立进程控制结构。 申请内存，需要操作系统管理虚拟地址空间和物理内存。 访问网络，需要操作系统提供网络协议栈和网卡驱动。 如果允许用户程序直接执行这些操作，将会带来严重的问题：
-安全性问题：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。 资源管理问题：多个程序可能同时操作同一设备，导致资源冲突。 系统稳定性问题：用户程序中的错误可能直接破坏整个系统。 抽象与兼容性问题：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。 因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。
-这就是系统调用（System Call）。
-系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。
-例如：
-#include &lt;fcntl.h&gt; #include &lt;unistd.h&gt; int main(void) { int fd = open(&#34;hello.txt&#34;, O_RDONLY); if (fd &lt; 0) return 1; char buf[128]; ssize_t n = read(fd, buf, sizeof(buf)); close(fd); return 0; } 这里的 open()、read() 和 close() 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。
-需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。
-1.2 用户空间与内核空间 现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。
-以 x86 架构为例，通常涉及：
-Ring 0：最高特权级，Linux 内核运行在这一层。 Ring 3：较低特权级，普通用户程序运行在这一层。 用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。
-当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。
-需要区分两个概念：
-特权级切换（Privilege Level Transition）：CPU 从用户态进入内核态，或者反向返回。 进程上下文切换（Context Switch）：CPU 从一个进程切换到另一个进程。 二者不是一回事。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-17 21:32:53 +0800 CST'>November 17, 2026</span>&nbsp;·&nbsp;<span>7 min</span>&nbsp;·&nbsp;<span>1422 words</span></footer>
-  <a class="entry-link" aria-label="post link to LKD阅读笔记-第五章-系统调用" href="http://localhost:1313/posts/lkd05/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">FreeRTOS book 第一章：简介
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、FreeRTOS 是什么？ 1.1 FreeRTOS 的基本介绍 FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。
-它最初由 Richard Barry 于 2003 年左右开发，后来由 Amazon Web Services（AWS）接手维护。FreeRTOS 使用 MIT 开源许可证，既可以用于个人项目，也可以用于商业产品。
-FreeRTOS 的主要目标是为微控制器（MCU）和小型微处理器提供实时多任务处理能力。
-在没有 RTOS 的传统裸机程序中，应用程序通常由一个主循环控制：
-int main(void) { hardware_init(); while (1) { read_sensor(); process_data(); update_display(); handle_communication(); } } 这种方式也被称为 Super Loop（超级循环）或前后台系统。
-当应用程序比较简单时，这种结构完全可行。但是，随着功能不断增加，系统可能同时需要：
-周期性采集传感器数据。 实时响应外部事件。 更新显示界面。 处理通信协议。 执行控制算法。 管理设备状态。 如果所有功能都放在一个循环中，就需要开发者自行管理每个功能的执行时机、执行顺序以及等待时间。
-例如，通信处理过程中如果需要等待数据，可能会影响传感器采集；如果某个功能执行时间过长，也可能导致其他功能错过执行时机。
-FreeRTOS 通过引入任务（Task）和调度器（Scheduler），将应用程序组织成多个相对独立的执行单元，并由内核决定哪个任务获得 CPU 执行权。
-可以将其理解为：
-Application | &#43;-------------&#43;-------------&#43; | | | Sensor Task Control Task Communication Task | | | &#43;-------------&#43;-------------&#43; | FreeRTOS Kernel | Hardware 每个任务负责一项相对独立的工作，任务之间通过内核提供的通信和同步机制协作。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-16 12:43:57 +0800 CST'>November 16, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>779 words</span></footer>
-  <a class="entry-link" aria-label="post link to FreeRTOS book 第一章：简介" href="http://localhost:1313/posts/freertos1/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">LKD阅读笔记-第四章-进程调度
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、进程调度：What &amp; Why？ 上一章介绍了进程管理，讨论了 Linux 如何创建、管理和销毁进程。本章进一步讨论一个核心问题：
-当系统中存在多个可运行进程，但 CPU 资源有限时，内核应该选择哪个进程运行？
-这就是进程调度（Process Scheduling）。
-进程调度器（Process Scheduler）是内核中负责分配处理器时间的子系统，它决定：
-哪个进程获得 CPU？ 进程什么时候获得 CPU？ 进程可以运行多长时间？ 什么时候应该暂停当前进程，让其他进程运行？ 调度器是多任务操作系统的基础。它通过合理分配 CPU 时间，使多个进程能够交替执行，让用户感觉多个程序似乎在同时运行。
-1.1 调度器的基本目标 假设一台单核计算机上存在三个进程：
-进程 类型 当前状态 A 文本编辑器 等待键盘输入 B 视频编码 正在计算 C 后台任务 等待运行 CPU 在同一时刻只能执行一个进程。
-如果 A 正在等待用户输入，继续让 A 占用 CPU 显然没有意义；此时应该让 B 或 C 运行。
-因此，调度器的一个基本原则是：
-只要系统中存在可运行进程，CPU 就应该尽可能保持忙碌。
-注意，这里有一个重要概念：Runnable（可运行）不等于 Running（正在运行）。
-一个进程可能处于以下两种情况：
-正在 CPU 上执行。 已经具备执行条件，只是在等待 CPU 资源。 而正在等待磁盘 I/O、键盘输入、网络数据或其他事件的进程，属于阻塞状态（Blocked），暂时不参与 CPU 调度。
-例如，一个进程执行 read()，但磁盘数据尚未准备好，它就可能进入睡眠状态。此时调度器应该选择其他可运行进程，而不是让它不断占用 CPU 检查数据是否到达。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-08 21:20:53 +0800 CST'>November 8, 2026</span>&nbsp;·&nbsp;<span>12 min</span>&nbsp;·&nbsp;<span>2409 words</span></footer>
-  <a class="entry-link" aria-label="post link to LKD阅读笔记-第四章-进程调度" href="http://localhost:1313/posts/lkd04/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">LKD阅读笔记-第三章-进程管理
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、进程是什么？ 进程（Process）是程序执行过程中的一个实例。
-程序（Program）是存储在磁盘上的静态指令和数据，而进程是程序运行时的动态实体。一个程序可以对应多个进程；一个进程也不只是代码本身，它还拥有自己的运行状态、虚拟地址空间、打开的文件、信号处理信息以及处理器上下文等资源。
-从操作系统的角度看，进程是资源分配和管理的重要单位，也是内核进行调度和管理的基本对象。
-一个进程通常包含以下几个方面：
-代码和数据：程序的指令以及全局变量、静态变量等。 虚拟地址空间：进程可以访问的虚拟内存范围。 打开的文件：进程持有的文件描述符及其对应的内核对象。 处理器上下文：程序计数器、寄存器、栈指针等运行状态。 进程控制信息：进程 ID、父进程、状态、调度信息等。 需要注意：进程是内核管理的实体，而不是简单的一段代码。
-二、进程描述符与 task_struct 2.1 什么是进程描述符？ 内核需要一种数据结构来描述和管理进程。
-Linux 使用 struct task_struct 表示进程描述符（Process Descriptor）。它定义在：
-include/linux/sched.h 每一个进程都有一个对应的 task_struct，内核通过它获取进程的状态、调度信息、内存管理信息以及其他资源。
-可以把 task_struct 理解为内核管理进程的核心控制块，类似于其他操作系统中的 PCB（Process Control Block）。
-Linux 的进程描述符包含大量信息，常见字段如下：
-字段 作用 state 进程当前状态 pid 进程 ID tgid 线程组 ID flags 进程标志 prio 动态优先级 static_prio 静态优先级 normal_prio 普通优先级 policy 调度策略 mm 进程内存描述符 active_mm 当前活动地址空间 parent 父进程 children 子进程链表 real_parent 实际父进程 files 打开的文件信息 fs 文件系统相关信息 signal 信号相关信息 sighand 信号处理信息 tasks 进程任务链表节点 注意：这里列出的是帮助理解的代表性字段，不意味着不同 Linux 内核版本中的字段布局完全一致。Linux 内核数据结构会随着版本不断演进。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-06 21:07:12 +0800 CST'>November 6, 2026</span>&nbsp;·&nbsp;<span>6 min</span>&nbsp;·&nbsp;<span>1268 words</span></footer>
-  <a class="entry-link" aria-label="post link to LKD阅读笔记-第三章-进程管理" href="http://localhost:1313/posts/lkd03/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
     <h2 class="entry-hint-parent">再探xv6-shell详解
     </h2>
   </header>
@@ -345,79 +237,6 @@ $ kalloctest start test1 test1 results: --- lock kmem stats lock: kmem: #test-an
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
-    <h2 class="entry-hint-parent">论文阅读：Practical, Transparent Operating System Support for Superpages
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>一、论文概述 论文： Practical, Transparent Operating System Support for Superpages
-作者： Juan Navarro, Sitaram Iyer, Peter Druschel, Alan Cox
-发表会议： OSDI 2002
-研究方向： Virtual Memory、Superpages、Memory Management
-论文链接： Practical, Transparent Operating System Support for Superpages
-这篇论文研究了一个非常实际的操作系统问题：如何在不要求应用程序修改代码的情况下，让操作系统透明地使用大页（Superpages），从而降低虚拟地址转换的开销，提高程序性能。
-现代处理器使用 TLB（Translation Lookaside Buffer）缓存虚拟地址到物理地址的转换关系。随着物理内存容量和应用程序工作集不断增大，有限的 TLB 容量越来越难以覆盖整个工作集，TLB Miss 可能成为影响程序性能的重要因素。
-使用更大的页面可以显著提高 TLB Coverage，减少 TLB Miss。但是，大页也带来了新的挑战：
-大页要求物理内存连续且满足对齐要求。 物理内存长期运行后容易产生碎片。 如果应用只使用大页中的一小部分，会造成严重的内部碎片。 大页粒度较粗，不利于精细的页面回收和 Dirty Page 管理。 操作系统需要在性能、内存利用率和管理开销之间进行权衡。 论文基于 FreeBSD 4.3，在 Alpha 处理器上实现了一套透明的多级 Superpage 管理机制。它不仅解决了大页分配问题，还重新设计了页面置换、页面提升、页面拆分和脏页管理策略。
-本文主要介绍论文的核心设计，并讨论其与现代 Linux THP 和 xv6 的联系。
-二、为什么需要 Superpages？ 2.1 TLB 与地址转换 虚拟内存系统通过页表（Page Table）将虚拟地址转换为物理地址。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-04 11:50:28 +0800 CST'>November 4, 2026</span>&nbsp;·&nbsp;<span>8 min</span>&nbsp;·&nbsp;<span>1632 words</span></footer>
-  <a class="entry-link" aria-label="post link to 论文阅读：Practical, Transparent Operating System Support for Superpages" href="http://localhost:1313/posts/huge_page/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">LKD阅读笔记-第二章-获取内核
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p> 参考书籍：Robert Love, Linux Kernel Development, Third Edition, Chapter 2: Getting Started with the Kernel。
-1. 本章概览 第一章介绍了 Linux 内核的历史、定位和整体设计，而第二章开始进入实际开发：如何获取内核源码、如何编译和安装内核，以及编写内核代码时需要遵循哪些特殊规则。
-本章主要回答三个问题：
-源码从哪里来？ 如何获取、管理和组织 Linux 内核源码？ 内核如何构建？ 如何配置、编译和安装一个 Linux 内核？ 内核代码有什么特殊之处？ 为什么内核开发不能完全按照普通 C 程序的方式进行？ 其中，第三个问题尤其重要。Linux 内核虽然主要使用 C 语言编写，但它并不是一个普通的 C 应用程序。它运行在特权环境中，直接管理硬件和内存，必须处理异步中断、多处理器并发以及严格的资源限制。
-2. 获取 Linux 内核源码 Linux 内核源码可以从官方网站获取：
-官方网站：https://www.kernel.org/ 官方 Git 仓库：https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git 官方提供两种主要获取方式：
-Tarball：完整源码压缩包。 Git：通过版本控制系统获取和管理源码。 2.1 使用 Git Linux 内核使用 Git 进行版本管理。Git 最初由 Linus Torvalds 创建，具有分布式版本控制的特点。
-相比下载压缩包，使用 Git 更适合长期阅读、修改和研究内核源码。
-获取 Linus 主线仓库：
-git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git cd linux 查看当前版本：
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-03 22:11:04 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>6 min</span>&nbsp;·&nbsp;<span>1207 words</span></footer>
-  <a class="entry-link" aria-label="post link to LKD阅读笔记-第二章-获取内核" href="http://localhost:1313/posts/lkd02/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">LKD阅读笔记-第一章-内核简介
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p> 参考书籍：Robert Love, Linux Kernel Development, 3rd Edition, Chapter 1: Introduction to the Linux Kernel
-1. 本章概览 第一章主要介绍 Linux 内核的历史背景、基本概念、设计特点以及开发社区。
-本章并不会深入某个具体的内核子系统，而是先回答几个基础问题：
-Unix 是如何诞生的？Linux 与 Unix 有什么关系？ Linux 是什么？Linux 内核与 Linux 操作系统有什么区别？ 内核究竟负责什么工作？ Linux 内核与传统 Unix 内核相比，有哪些设计特点？ Linux 内核如何进行版本发布和协作开发？ 理解这些背景，有助于我们在后续阅读 Linux 源码时建立整体认识。
-2. Unix 的历史 2.1 Unix 的诞生 Unix 最初诞生于 1969 年的贝尔实验室（Bell Labs），主要开发者是 Ken Thompson 和 Dennis Ritchie。
-Unix 的出现与一个更早的操作系统项目有关：Multics。
-Multics 是一个由多个研究机构共同参与的大型操作系统项目，目标是构建一个支持多用户、多任务的计算环境。但由于项目过于复杂，开发进展缓慢，最终贝尔实验室退出了该项目。
-Ken Thompson 等人希望拥有一个更加简单、实用的交互式操作系统，于是开始在一台 PDP-7 计算机上实现新的操作系统。这项工作逐渐演变成 Unix。
-Unix 发展过程中有几个重要节点：
-时间 事件 1969 Unix 在贝尔实验室诞生 1971 Unix 被移植到 PDP-11 1973 Unix 使用 C 语言重新实现 1977 Unix System III 发布 1982 AT&amp;T 发布 Unix System V 其中，1973 年是 Unix 历史上非常重要的一个节点：Unix 从汇编语言实现转向 C 语言实现。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-11-03 21:20:56 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>738 words</span></footer>
-  <a class="entry-link" aria-label="post link to LKD阅读笔记-第一章-内核简介" href="http://localhost:1313/posts/lkd01/"></a>
-</article>
-
-<article class="post-entry tag-entry"> 
-  <header class="entry-header">
     <h2 class="entry-hint-parent">MIT6.1810: Lab5 COW
     </h2>
   </header>
@@ -437,6 +256,169 @@ int kfork(void) { int i, pid; struct proc *np; struct proc *p = myproc(); // All
 
 <span title='2026-11-03 21:10:44 +0800 CST'>November 3, 2026</span>&nbsp;·&nbsp;<span>10 min</span>&nbsp;·&nbsp;<span>2070 words</span></footer>
   <a class="entry-link" aria-label="post link to MIT6.1810: Lab5 COW" href="http://localhost:1313/posts/xv6-lab5-cow/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">MIT6.1810: Lab4 Trap
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、RISC-V assembly (easy) 先来看一下 user/call.asm：
+#include &#34;kernel/param.h&#34; #include &#34;kernel/types.h&#34; #include &#34;kernel/stat.h&#34; #include &#34;user/user.h&#34; int g(int x) { return x &#43; 3; } int f(int x) { return g(x); } void main(void) { printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); exit(0); } Q1: 哪些寄存器存储着函数的参数？例如，在 main 函数调用printf时，哪个寄存器保存着参数 13 ？
+根据RISC-V的Calling Convention，参数依次存放在a0, a1和a2中。
+Q2: main 函数的汇编代码中，函数f 的调用在哪里 ？函数g的调用在哪里？（提示：编译器可能会内联函数。）
+下面是call.c对应的汇编代码，可以看到其中并没有调用函数f和函数g，因为对这两个函数的调用都被编译器内联了。
+void main(void) { 24:	1141 addi	sp,sp,-16 26:	e406 sd	ra,8(sp) 28:	e022 sd	s0,0(sp) 2a:	0800 addi	s0,sp,16 printf(&#34;%d %d\n&#34;, f(8) &#43; 1, 13); 2c:	4635 li	a2,13 2e:	45b1 li	a1,12 30:	00001517 auipc	a0,0x1 34:	8c050513 addi	a0,a0,-1856 # 8f0 &lt;malloc&#43;0xf2&gt; 38:	70e000ef jal	746 &lt;printf&gt; exit(0); 3c:	4501 li	a0,0 3e:	2ba000ef jal	2f8 &lt;exit&gt; Q3：printf 函数位于哪个地址？
+printf位于地址0x746处。
+Q4：main 函数中printf函数调用jarl 之后， 寄存器ra的值是多少？
+printf的返回值是成功打印输出等字符总数，如果出错则返回一个负数。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-01 10:27:29 +0800 CST'>November 1, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>575 words</span></footer>
+  <a class="entry-link" aria-label="post link to MIT6.1810: Lab4 Trap" href="http://localhost:1313/posts/xv6-lab4-trap/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">再探xv6: 异常控制流篇
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、何为异常控制流 1. 从普通控制流到异常控制流 在学习操作系统之前，我们通常通过函数调用、条件分支、循环等机制理解程序的执行过程。 例如：
+int add(int a, int b) { return a &#43; b; } int main(void) { int result = add(1, 2); return result; } 程序从 main() 开始执行，调用 add()，然后返回调用者。这种执行过程主要由程序自身的指令决定，我们可以称之为普通控制流。
+然而，操作系统需要处理更多复杂的事件：
+用户程序希望读取文件，需要请求内核提供服务。 网卡收到网络数据，需要通知 CPU 处理。 磁盘完成 I/O 操作，需要唤醒等待中的进程。 程序访问非法地址，需要由内核处理异常。 定时器触发，需要操作系统获得运行机会，进行调度。 这些事件可能发生在程序执行过程中的任意时刻，不能完全依赖当前程序主动调用函数来处理。
+因此，计算机提供了一套特殊的控制流转移机制：当特定事件发生时，CPU 暂停当前执行路径，转而进入相应的处理程序。处理完成后，CPU 可以恢复原来的执行过程，也可能终止当前程序或切换到其他进程。
+这种由异常、陷入和中断等事件引发的控制流转移，称为异常控制流（Exceptional Control Flow，ECF）。
+理解异常控制流，需要回答三个问题：
+什么事件触发了控制流转移？ CPU 如何找到处理程序，并切换到适当的执行环境？ 处理完成后，如何恢复原来的执行过程？ 在 xv6 中，系统调用和中断是理解这些机制的两个重要切入点。
+2. 异常、陷入与中断 严格来说，异常控制流是一个广义概念。RISC-V 架构使用 trap 描述导致控制权转移到更高特权级处理程序的一类事件，主要包括同步异常和中断。
+2.1 同步异常 同步异常由当前正在执行的指令直接引起，因此与程序执行位置存在明确的因果关系。
+例如：
+执行 ecall，主动请求操作系统服务。 执行非法指令。 访问未映射的虚拟地址。 违反内存访问权限。 同步异常的特点是：如果程序以相同状态重复执行到同一条指令，并且环境没有发生变化，那么通常会再次触发相同事件。
+系统调用是其中一种特殊情况。用户程序执行 ecall 指令，主动请求从用户态进入内核态，因此也常被称为主动陷入。
+2.2 中断 中断通常由当前指令执行之外的事件引起，例如外部设备发出的中断请求。
+典型场景包括：
+UART 接收到新的输入数据。 磁盘控制器完成一次 I/O 操作。 网卡收到数据包。 定时器到期。 中断的特点是：它通常与 CPU 当前执行的指令没有直接因果关系。即使 CPU 正在执行完全无关的计算，外部设备仍然可能产生中断。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-27 11:14:45 +0800 CST'>October 27, 2026</span>&nbsp;·&nbsp;<span>7 min</span>&nbsp;·&nbsp;<span>1361 words</span></footer>
+  <a class="entry-link" aria-label="post link to 再探xv6: 异常控制流篇" href="http://localhost:1313/posts/xv6-04/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">MIT6.1810: Lab3 Pagetable
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、Inspect a user-process page table (easy)· xv6提供了一个用户程序pgtbltest.c，其中调用print_pgtbl()打印了页表的前10个页面和后10页的页表项，因为页表属于内核管理的数据结构，所以想要获取页表项就必须通过系统调用才行。在该lab中xv6额外提供了几个系统调用，其中的pgpte()的作用就是根据虚拟地址va，得到其对应的PTE。
+int ugetpid(void); uint64 pgpte(void *); void vmprint(void); int pgaccess(void *base, int len, void *mask); int ksupernpte(uint64*, uint64 *); void print_pgtbl() { printf(&#34;print_pgtbl starting\n&#34;); for (uint64 i = 0; i &lt; 10; i&#43;&#43;) { print_pte(i * PGSIZE); } uint64 top = MAXVA / PGSIZE; for (uint64 i = top - 10; i &lt; top; i&#43;&#43;) { print_pte(i * PGSIZE); } printf(&#34;print_pgtbl: OK\n&#34;); } 启动xv6，运行程序pgtbltest打印页表：
+xv6 kernel is booting hart 1 starting hart 2 starting init: starting sh $ pgtbltest print_pgtbl starting va 0x0 pte 0x21FC885B pa 0x87F22000 perm 0x5B va 0x1000 pte 0x21FC7C17 pa 0x87F1F000 perm 0x17 va 0x2000 pte 0x21FC7807 pa 0x87F1E000 perm 0x7 va 0x3000 pte 0x21FC74D7 pa 0x87F1D000 perm 0xD7 va 0x4000 pte 0x0 pa 0x0 perm 0x0 va 0x5000 pte 0x0 pa 0x0 perm 0x0 va 0x6000 pte 0x0 pa 0x0 perm 0x0 va 0x7000 pte 0x0 pa 0x0 perm 0x0 va 0x8000 pte 0x0 pa 0x0 perm 0x0 va 0x9000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFF6000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFF7000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFF8000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFF9000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFFA000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFFB000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFFC000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFFD000 pte 0x0 pa 0x0 perm 0x0 va 0x3FFFFFE000 pte 0x21FD08C7 pa 0x87F42000 perm 0xC7 va 0x3FFFFFF000 pte 0x2000184B pa 0x80006000 perm 0x4B print_pgtbl: OK vmprint_test starting vmprint_test: done pgaccess_test starting pgtbltest: pgaccess_test failed: incorrect access bits set, pid=3 这个页表和用户进程的地址空间正好能对应上：
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-27 11:01:51 +0800 CST'>October 27, 2026</span>&nbsp;·&nbsp;<span>9 min</span>&nbsp;·&nbsp;<span>1733 words</span></footer>
+  <a class="entry-link" aria-label="post link to MIT6.1810: Lab3 Pagetable" href="http://localhost:1313/posts/xv6-lab3-pgtbl/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">再探xv6: 并发篇
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>上一篇讲的是内存，这一篇讲并发。并发是 xv6 里最容易写出 bug、也最难调试的部分：对多核的支持让两个 CPU 同时修改同一份数据，中断让内核代码在任意时刻被打断，进程切换又让同一个数据结构被不同的进程轮流访问。
+这一篇先回答&#34;为什么需要锁&#34;，再逐行拆解 xv6 里的两种锁（Spinlock 和 Sleeplock），最后对照 Linux 的并发机制，看看一个通用操作系统为了应付更复杂的场景，做了哪些 xv6 没做的设计。
+一、为什么要提供并发机制？ 1.1 并发的三个来源 并发不等于&#34;多核&#34;。只要存在两个执行流能同时访问同一份内存，并发就存在。在 xv6 里，它有三个来源：
+来源一：多核（SMP）。 kernel/param.h 中定义了 NCPU 8，即最多 8 个 hart（CPU 核）可以同时运行内核代码。它们共享同一片物理内存，也共享同一批外设（virtio 磁盘、uart）。两个核同时修改同一个内存地址，就是一次数据竞争。
+来源二：中断与抢占。 内核代码随时可能被中断打断，而中断处理程序与被中断的代码共享数据结构。最典型的例子在 kernel/console.c 里：键盘中断处理程序 consoleintr() 往输入缓冲区写字符，进程通过 consread() 从同一个缓冲区读字符，两者靠同一把 cons.lock 保护。
+来源三：进程切换。 多个进程通过系统调用共享文件、管道、inode 和页表。struct file 的引用计数、pipe 的环形缓冲区、inode 的引用计数，都会被多个进程并发访问。
+这三个来源有一个共同点：它们都会打断一段正在运行的代码。因此临界区里的代码必须假设&#34;我随时可能被打断，并且被打断后别人也在改同样的数据&#34;。
+1.2 没有同步会发生什么 竞态条件：结果依赖执行顺序 看 kernel/kalloc.c 里分配物理页的代码：
+void * kalloc(void) { struct run *r; acquire(&amp;kmem.lock); r = kmem.freelist; if (r) { kmem.freelist = r-&gt;next; } release(&amp;kmem.lock); if (r) memset((char *)r, 5, PGSIZE); // fill with junk return (void *)r; } 假设去掉 acquire/release。CPU0 和 CPU1 同时进入临界区，可能读到同一个 r：
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-26 11:55:00 +0800 CST'>October 26, 2026</span>&nbsp;·&nbsp;<span>8 min</span>&nbsp;·&nbsp;<span>1577 words</span></footer>
+  <a class="entry-link" aria-label="post link to 再探xv6: 并发篇" href="http://localhost:1313/posts/xv6-03/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">再探xv6: 内存篇
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、简介 RISC-V的支持 RISC-V 指令（包括用户指令和内核指令）操作的是虚拟地址。而机器的RAM则需要使用物理地址来访问。RISC-V 页表硬件通过将每个虚拟地址映射到一个物理地址，将这两种地址连接起来。
+xv6使用RISC-V的Sv39模式，其仅使用64位虚拟地址中低39位。在该设置下：
+每个页面为4KB，使用低12位地址索引 采用三级页表，每级页表使用9位，共剩余27位进行索引 RISC-V 的设计为虚拟地址和物理地址的扩展都预留了空间。如果需要更多虚拟地址空间，RISC-V 支持 Sv48 模式，即 48 位虚拟地址。
+下面是页表项的构成，包括了上述的39位物理地址和低10位的标志位。
+PTE_V：指示了该PTE是否存在 PTE_R、PTE_W、PTE_X：指示可读、可写和可执行权限 PTE_U：控制该页面是否可以被用户程序访问 PTE_G、PTE_A：暂时未使用 RSW：还剩下两个保留位，可以根据需要来使用 每当执行RISC-V的访存指令时，就需要执行上述地址转换过程。在xv6的进程被调度上CPU时，会将进程根页目录表的地址存放到当前CPU的控制寄存器 satp 中。
+多级页表虽然节省内存，但是访问某个页面中的数据需要多次访问内存，为了尽可能避免从虚拟地址到物理地址转换过程中的访存开销，RISC-V硬件提供了TLB（Translation Look-aside Buffer）来缓存部分虚拟地址到物理地址到映射，其思想和Cache类似，都是通过局部性原理构建。
+内核地址空间 xv6 启动时会创建一个单页表，用于描述内核的地址空间，具体的布局定义见kernel/memlayout.h。
+QEMU 模拟一台计算机，该计算机包含从物理地址0x80000000开始，直至0x88000000 。
+其中大部分页面都采用对等映射（对等映射）实现（虚拟地址 == 物理地址），只有少数几个内核虚拟页面没有直接映射：
+跳转页（Trampoline）。它被映射到虚拟地址空间的顶部；用户页表也具有相同的映射关系。一个物理页（包含跳转代码）在内核的虚拟地址空间中被映射了两次：一次在虚拟地址空间的顶部，另一次是直接映射。 内核栈保护页。每个进程都有自己的内核栈，它映射到较高的内核虚拟地址，这样 xv6 可以在其下方留下一个未映射的保护页。保护页的页表项 (PTE) 无效（即PTE_V未设置），因此如果内核栈溢出，很可能会导致缺页错误，内核崩溃。如果没有保护页，溢出的栈会覆盖其他内核内存，导致运行异常。崩溃崩溃是更可取的。 二、物理内存源码分析 物理内存的初始化 在main()函数中，调用了kinit()函数来初始化物理内存子模块：
+void kinit() { initlock(&amp;kmem.lock, &#34;kmem&#34;); freerange(end, (void *)PHYSTOP); } 其中调用了freerange()函数，传入两个参数end和PHYSTOP，前者在链接脚本中被定义，位于 .text, .rodata, .data, .bss段之后的位置。后者的值为0x88000000，表示物理地址顶部。
+void freerange(void *pa_start, void *pa_end) { char *p; p = (char *)PGROUNDUP((uint64)pa_start); for (; p &#43; PGSIZE &lt;= (char *)pa_end; p &#43;= PGSIZE) { kfree(p); } } 其中通过反复调用kfree()构造出一个存储4KB物理页帧的freelist。
+struct run { struct run *next; }; struct { struct spinlock lock; struct run *freelist; } kmem; // Free the page of physical memory pointed at by pa, // which normally should have been returned by a // call to kalloc(). (The exception is when // initializing the allocator; see kinit above.) void kfree(void *pa) { struct run *r; if (((uint64)pa % PGSIZE) != 0 || (char *)pa &lt; end || (uint64)pa &gt;= PHYSTOP) panic(&#34;kfree&#34;); memset(pa, 1, PGSIZE); r = (struct run *)pa; acquire(&amp;kmem.lock); r-&gt;next = kmem.freelist; kmem.freelist = r; release(&amp;kmem.lock); } 物理页面的分配和释放 释放前面已经解释了。当内核需要物理内存时，会通过调用kalloc()从kmem头部取出一个物理页帧返回。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-26 10:42:45 +0800 CST'>October 26, 2026</span>&nbsp;·&nbsp;<span>5 min</span>&nbsp;·&nbsp;<span>1016 words</span></footer>
+  <a class="entry-link" aria-label="post link to 再探xv6: 内存篇" href="http://localhost:1313/posts/xv6-02/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">MIT6.1810: Lab2 Syscall
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>在这个lab中我们将深入理解xv6（其他系统也差不多）的系统调用是如何实现的，并尝试根据功能需求实现自己的系统调用。
+关于xv6的概述和系统调用的逻辑可以看这篇文章，后面就不过多介绍了。
+一、Using gdb (easy) 这部分内容主要是介绍gdb的使用方法，略。
+二、Sandbox a command(moderate) 题目要求实现一个系统调用interpose，其接受两个参数：一个整数掩码和一个路径，前者指定了要屏蔽哪些系统调用，后者暂时不用管。如果要使用interpose屏蔽当前进程的open系统调用，用法如下：
+interpose(1 &lt;&lt; SYS_open, &#34;-&#34;) 现在开始实现该系统调用，首先是用户侧：
+在 user/user.h 中添加 interpose() 的声明 。 int interpose(int, const char *); 在 user/usys.pl 中添加一行内容用于生成系统调用入口函数的实现。 entry(“interpose”); 题目提供了两个程序sandbox.c和sbtest.c，我们需要在Makefile中将其加入编译：
+UPROGS=\ ...... $U/_sandbox\ $U/_sbtest\ 在内核侧：
+在 kernel/syscall.h 中添加 interpose 的系统调用号宏定义
+#define SYS_interpose 23 在 kernel/proc.h 的proc结构体中添加一个interpose_mask，记录屏蔽字
+int interpose_mask; 在 kernel/sysproc.c 中添加函数 sys_interpose() 处理interpose系统调用
+uint64 sys_interpose(void) { int interpose_mask; argint(0, &amp;interpose_mask); myproc()-&gt;interpose_mask = interpose_mask; return 0; } 为了使子进程能够继承父进程的屏蔽字，需要在创建子进程时拷贝interpose_mask，在 kernel/proc.c 中的 kfork() 函数的末尾添加 interpose_mask 的拷贝。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-26 09:23:20 +0800 CST'>October 26, 2026</span>&nbsp;·&nbsp;<span>5 min</span>&nbsp;·&nbsp;<span>1044 words</span></footer>
+  <a class="entry-link" aria-label="post link to MIT6.1810: Lab2 Syscall" href="http://localhost:1313/posts/xv6-lab2-syscall/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">MIT6.1810: Lab1 Utils
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>一、环境准备 环境配置见文档，Linux和Mac皆可。
+拉取实验代码：
+$ git clone git://g.csail.mit.edu/xv6-labs-2026 Cloning into &#39;xv6-labs-2026&#39;... ... $ cd xv6-labs-2026 项目中已经提供了Makefile，直接构建并通过qemu启动即可：
+$ make qemu riscv64-unknown-elf-gcc -c -o kernel/entry.o kernel/entry.S riscv64-unknown-elf-gcc -Wall -Werror -O -fno-omit-frame-pointer -ggdb -DSOL_UTIL -MD -mcmodel=medany -ffreestanding -fno-common -nostdlib -mno-relax -I. -fno-stack-protector -fno-pie -no-pie -c -o kernel/start.o kernel/start.c ... riscv64-unknown-elf-ld -z max-page-size=4096 -N -e main -Ttext 0 -o user/_zombie user/zombie.o user/ulib.o user/usys.o user/printf.o user/umalloc.o riscv64-unknown-elf-objdump -S user/_zombie &gt; user/zombie.asm riscv64-unknown-elf-objdump -t user/_zombie | sed &#39;1,/SYMBOL TABLE/d; s/ .* / /; /^$/d&#39; &gt; user/zombie.sym mkfs/mkfs fs.img README user/xargstest.sh user/_cat user/_echo user/_forktest user/_grep user/_init user/_kill user/_ln user/_ls user/_mkdir user/_rm user/_sh user/_stressfs user/_usertests user/_grind user/_wc user/_zombie nmeta 46 (boot, super, log blocks 30 inode blocks 13, bitmap blocks 1) blocks 954 total 1000 balloc: first 591 blocks have been allocated balloc: write bitmap block at sector 45 qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 3 -nographic -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 xv6 kernel is booting hart 2 starting hart 1 starting init: starting sh $ 关于xv6项目目录结构、构建流程和Boot细节，可以看我的这篇文章。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-10-25 15:12:01 +0800 CST'>October 25, 2026</span>&nbsp;·&nbsp;<span>8 min</span>&nbsp;·&nbsp;<span>1668 words</span></footer>
+  <a class="entry-link" aria-label="post link to MIT6.1810: Lab1 Utils" href="http://localhost:1313/posts/xv6-lab1-util/"></a>
 </article>
 <footer class="page-footer">
   <nav class="pagination">

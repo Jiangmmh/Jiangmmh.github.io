@@ -1,7 +1,7 @@
 ---
 title: "UCLA Computer Architecture Lec2&Lec3"
 date: '2026-10-15T20:55:46+08:00'
-draft: false
+draft: true
 tags: ["UCLA-CA", "RISC-V"]
 categories: ["Computer Architecture"]
 ---

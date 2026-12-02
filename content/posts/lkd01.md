@@ -1,7 +1,7 @@
 ---
 title: "LKD阅读笔记-第一章-内核简介"
 date: '2026-11-03T21:20:56+08:00'
-draft: false
+draft: true
 tags: [Linux内核设计与实现]
 categories: [操作系统]
 ---

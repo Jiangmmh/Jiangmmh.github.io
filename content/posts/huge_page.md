@@ -1,7 +1,7 @@
 ---
 title: "论文阅读：Practical, Transparent Operating System Support for Superpages"
 date: '2026-11-04T11:50:28+08:00'
-draft: false
+draft: true
 tags: [操作系统, 虚拟内存, Superpages, Huge Pages, TLB, 内存管理, 论文阅读]
 categories: [操作系统, 论文阅读]
 ---

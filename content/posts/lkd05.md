@@ -1,7 +1,7 @@
 ---
 title: "LKD阅读笔记-第五章-系统调用"
 date: '2026-11-17T21:32:53+08:00'
-draft: false
+draft: true
 tags: [Linux内核设计与实现, 系统调用]
 categories: [操作系统]
 ---

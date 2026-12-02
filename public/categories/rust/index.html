@@ -196,6 +196,46 @@
 
 <article class="post-entry tag-entry"> 
   <header class="entry-header">
+    <h2 class="entry-hint-parent">Rust: 异步编程
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。
+05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清&#34;异步到底在做什么&#34;，代码只保留最能说明问题的片段。
+一、知识地图 练习 理解的核心 关键 API 01_basic_future Future 是惰性状态机，poll 三态 &#43; Waker Future::poll、Poll、wake_by_ref 02_tokio_tasks spawn 立即返回句柄，await 才等待 tokio::spawn、JoinHandle 03_async_channel channel 关闭 = 所有 sender drop 且缓冲排空 mpsc::channel、send/recv 04_select_timeout 多个 Future 竞速，胜出者返回，其余取消 select!、timeout 四个练习的认知链条：
+理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时 二、async 的心智模型 1. Future 是惰性的 async {} 创建的只是一个&#34;惰性&#34;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：
+pub trait Future { type Output; fn poll(self: Pin&lt;&amp;mut Self&gt;, cx: &amp;mut Context&lt;&#39;_&gt;) -&gt; Poll&lt;Self::Output&gt;; } pub enum Poll&lt;T&gt; { Ready(T), Pending } poll 问 Future “好了没”：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-24 21:59:34 +0800 CST'>November 24, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>569 words</span></footer>
+  <a class="entry-link" aria-label="post link to Rust: 异步编程" href="http://localhost:1313/posts/oscamp-rust05/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
+    <h2 class="entry-hint-parent">Rust: 协作式调度
+    </h2>
+  </header>
+  <div class="entry-content">
+    <p>在之前的练习里，多线程的调度由操作系统完成——我们只管用 Mutex、Arc 和 JoinHandle。但当自己写一个内核时，调度器得从零构建：谁来保存一个任务的现场？谁来挑选下一个任务？任务怎么主动让出 CPU？
+04_context_switch 目录用两个练习回答这三个问题。它们只在 riscv64 上运行，核心是一小段手写汇编，但真正值得学的不是那 30 条指令，而是状态如何被冻结与解冻、控制流如何在多个栈之间编织。本文以理解为主，代码只保留最能说明问题的片段。
+一、知识地图 练习 回答的问题 核心机制 01_stack_coroutine 怎样把一个任务&#34;冻住&#34;再&#34;唤醒&#34; TaskContext 存 callee-saved 寄存器 &#43; naked asm 02_green_threads 多个任务怎样交替执行 协作式调度 &#43; 轮转状态机 &#43; 全局回调指针 两个练习的关系是&#34;原语 → 系统&#34;：
+switch_context（保存/恢复 14 个寄存器） ↓ 封装成可管理的对象 GreenThread &#43; Scheduler（轮转、状态、栈的生命周期） 二、理解上下文切换：状态的冻结与解冻 1. 为什么只保存 callee-saved 寄存器 RISC-V 把寄存器分成两拨：
+caller-saved（a0–a7、t0–t6）：函数调用时调用者不指望它们保持不变，被调函数随便用。 callee-saved（sp、ra、s0–s11）：被调函数必须保证返回时它们和进入时一样。 上下文切换要&#34;冻结&#34;一个任务，等未来某个时刻&#34;解冻&#34;继续跑。解冻后能正确执行的前提是：当初编译器假设稳定的那些值，真的没变。这些值恰好就是 callee-saved 寄存器。少存一个 s 寄存器，任务恢复后那个变量就忘了。
+sp（栈顶）和 ra（返回地址）是最关键的两个：sp 决定局部变量在哪，ra 决定函数返回到哪。这就是 TaskContext 只有 14 个 u64 字段的原因——不是随便选的，是 ABI 规定的最小完备现场。
+2. ret 的双重身份：一条指令，两种语义 RISC-V 里 ret 就是 jalr zero, 0(ra)——跳到 ra 指向的地址。这个练习最巧妙的地方在于复用它实现两件不同的事：
+...</p>
+  </div>
+  <footer class="entry-footer">
+
+<span title='2026-11-24 21:58:43 +0800 CST'>November 24, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>539 words</span></footer>
+  <a class="entry-link" aria-label="post link to Rust: 协作式调度" href="http://localhost:1313/posts/oscamp-rust04/"></a>
+</article>
+
+<article class="post-entry tag-entry"> 
+  <header class="entry-header">
     <h2 class="entry-hint-parent">Rust: no_std
     </h2>
   </header>

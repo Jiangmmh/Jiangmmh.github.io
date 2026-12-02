@@ -206,247 +206,50 @@
 
 <article class="post-entry"> 
   <header class="entry-header">
-    <h2 class="entry-hint-parent">再探xv6: 概述
+    <h2 class="entry-hint-parent">Leetcode 链表专题
     </h2>
   </header>
   <div class="entry-content">
-    <p>1. xv6简介 xv6 以 Dennis Ritchie 和 Ken Thompson 的 Unix version 6 (v6) 为蓝本 。xv6 大致遵循 Unix v6 的结构和风格，但它是使用ANSI C语言为多核RISC-V 架构实现的。
-MIT的操作系统课程6.1810就是以xv6为例，具体阐述操作系统概念。它不仅提供了 Ken Thompson 和 Dennis Ritchie 的 Unix 操作系统所引入的基本接口，还模仿了 Unix 的内部设计。Unix 提供了一个功能较为单一但机制组合良好的接口，从而展现出令人惊讶的通用性。该接口非常成功，以至于现代操作系统——BSD、Linux、macOS、Solaris，甚至在某种程度上也包括 Microsoft Windows——都采用了类似 Unix 的接口。理解 xv6 是理解这些系统以及许多其他系统的良好开端。
-xv6提供了若干功能模块：
-进程管理 内存管理（物理内存和虚拟内存） I/O和文件描述符 文件系统 IPC机制（管道） 与Unix一样，xv6通过系统调用为应用程序提供服务，下面是xv6支持的22个系统调用：
-xv6与现实世界的操作系统有些不同：
-Unix 将“标准的”文件描述符、管道以及便捷的 shell 语法相结合，用于对它们进行操作，这在编写通用可重用程序方面是一项重大进步。这一理念催生了 “软件工具”文化 ，而这正是 Unix 强大功能和流行度的重要原因。Shell 则是第一个所谓的“脚本语言”。Unix 系统调用接口至今仍然在 BSD、Linux 和 macOS 等系统中沿用。
-Unix 系统调用接口已通过可移植操作系统接口 (POSIX) 标准进行了标准化。xv6不符合 POSIX 标准：它缺少许多系统调用（包括一些基本调用lseek），而且它提供的许多系统调用也与标准有所不同。我们设计 xv6 的主要目标是在提供简单易用的类 Unix 系统调用接口的同时，保持简洁性和清晰度。一些人已经扩展了 xv6，添加了一些系统调用和一个简单的 C 库，以便运行基本的 Unix 程序。然而，现代内核提供的系统调用和内核服务种类远超 xv6。例如，它们支持网络、窗口系统、用户级线程、多种设备的驱动程序等等。现代内核不断发展且日新月异，并提供了许多超出 POSIX 标准的功能。
+    <p>这篇笔记整理了 51 道链表相关题目，使用 C&#43;&#43; 实现。它既是刷题记录，也是一份按问题模式组织的复习手册：重点不在记住某一道题的代码，而在识别题目背后的链表操作模式，并能解释指针变化、边界条件和复杂度。
+链表题的主要难点通常不是算法本身，而是节点关系的维护。写代码前，建议先明确：要改变哪条 next 链接、是否需要前驱节点、操作后链表是否仍然连通、是否会形成环，以及是否需要保留原链表。
+阅读与练习建议 第一次学习：先读题意和思路，遮住代码，自己画出 3～5 个节点的指针变化。 第二次复习：只看每题的核心模式，尝试从空链表、单节点、头尾节点等边界重新写一遍。 第三次复习：重点比较相似题，例如“删除重复元素 I / II”“反转链表 / 反转区间 / K 组反转”“LRU / LFU / AllOne”。 代码中的 ListNode、Node 通常由 LeetCode 提供定义；不同题目中的节点类型并不通用。 题单来源 题目链接见灵神的题单：链表题单。
+链表操作的基本约定 本文多数代码采用 LeetCode 常见的裸指针接口。dummy（哨兵节点）通常是栈上对象，只负责简化头节点操作，不应被 delete；通过 new 创建并最终成为返回链表一部分的节点，则由题目平台或调用方按题目约定管理。若把代码移植到独立 C&#43;&#43; 项目，应进一步明确节点所有权，优先考虑 unique_ptr、容器或明确的析构策略。
+一、遍历链表 1. 二进制链表转整数 链表元素均为0或1，整个链表表示一个二进制数（最高位在链表头部），将该链表转换为该二进制数的十进制值。
+思路：将ans初始化为0，遍历该链表，每遇到一个节点就将ans左移一位并加上当前节点的值。
+时间复杂度为：O(n)，n为链表长度
+class Solution { public: int getDecimalValue(ListNode* head) { int ans = 0; for (auto cur = head; cur; cur = cur-&gt;next) { ans = (ans &lt;&lt; 1) &#43; cur-&gt;val; } return ans; } }; 2. 找出临界点之间的最小和最大距离 临界点就是极值点（严格大于或小于两侧元素）。
 ...</p>
   </div>
   <footer class="entry-footer">
 
-<span title='2026-10-23 13:39:42 +0800 CST'>October 23, 2026</span>&nbsp;·&nbsp;<span>13 min</span>&nbsp;·&nbsp;<span>2611 words</span></footer>
-  <a class="entry-link" aria-label="post link to 再探xv6: 概述" href="http://localhost:1313/posts/xv6-01/"></a>
+<span title='2026-10-14 11:00:00 +0800 CST'>October 14, 2026</span>&nbsp;·&nbsp;<span>26 min</span>&nbsp;·&nbsp;<span>5425 words</span></footer>
+  <a class="entry-link" aria-label="post link to Leetcode 链表专题" href="http://localhost:1313/posts/leetecode-linkedlist/"></a>
 </article>
 
 <article class="post-entry"> 
   <header class="entry-header">
-    <h2 class="entry-hint-parent">Leetecode 二叉树(三)
+    <h2 class="entry-hint-parent">如何快速构建一个静态博客?
     </h2>
   </header>
   <div class="entry-content">
-    <p>一、有递有归 49. 把二叉搜索树转换为累加树 这道题目要求将BST右侧的节点之和加到当前节点。
-使用一个全局变量s记录当前和，按右-中-左的顺序遍历BST，将s加到当前节点中。
-class Solution { public: TreeNode* convertBST(TreeNode* root) { int s = 0; // 返回子树之和 auto dfs = [&amp;](auto&amp;&amp; self, TreeNode* node) { if (!node) return ; self(self, node-&gt;right); s &#43;= node-&gt;val; node-&gt;val = s; self(self, node-&gt;left); }; dfs(dfs, root); return root; } }; 50. 具有所有最深节点的最小子树 二叉树深度和高度的区别：深度指从根节点到某个节点的路径长度（边数），或节点层数（根为第1层时）。高度指从某个节点到其最远叶子节点的路径长度（边数）。
-这道题目的题目描述有点stupid，翻译一下：找最深节点的最近公共祖先（LCA）。
-我们可以使用DFS递归实现，在递的过程中记录当前层次的深度，并通过全局变量max_depth记录最大深度，在归的过程中如果发现左右子树的深度相同且等于全局最大深度，当前节点就是满足条件的子树。
-class Solution { public: TreeNode* subtreeWithAllDeepest(TreeNode* root) { // 在递的过程中计算最大深度，在归的过程中找最深叶子的LCA int max_depth = -1; TreeNode* ans; // 返回左右子树中叶子的最大 auto dfs = [&amp;](auto&amp;&amp; self, TreeNode* node, int depth) -&gt; int { if (!node) { // max_depth会记录全部叶子中的最大深度 max_depth = max(max_depth, depth); return depth; } int l = self(self, node-&gt;left, depth&#43;1); int r = self(self, node-&gt;right, depth&#43;1); if (l == r &amp;&amp; l == max_depth) ans = node; return max(l, r); }; dfs(dfs, root, 0); return ans; } }; 51. 根到叶路径上的不足节点 思路：“递”计算路径和，“归”判断不足节点并删除
-在“递”的过程中：不断用limit减去当前节点的值（等价于计算从根到叶子的路径和）。 在“归”的过程中： 当遇到叶子时判断limit是否大于0，如果是表示当前路径和小于limit，是需要被删除的不足节点，返回nullptr；否则不需要被删除，返回当前节点。 对于非叶子节点，如果只有其左右子树均被删除时才选择将其删除 class Solution { public: TreeNode* sufficientSubset(TreeNode* root, int limit) { if (!root) return nullptr; limit -= root-&gt;val; if (!root-&gt;left &amp;&amp; !root-&gt;right) { return limit &gt; 0 ? nullptr : root; } root-&gt;left = sufficientSubset(root-&gt;left, limit); root-&gt;right = sufficientSubset(root-&gt;right, limit); // 只有左右子树均是不足节点才删除 return root-&gt;left || root-&gt;right ? root : nullptr; } }; 二、二叉树的直径 52. 二叉树的直径 思路：自底向上DFS遍历二叉树，先求出左右子树的最大高度，用两者之和（直径）更新ans，最后返回当前子树的最大高度，即左右子树高度较大者 &#43; 1。
+    <p> 关键问题：如何快速、省心地搭建一个静态博客？
+1. 为什么写博客？ 写技术博客最重要的意义，不只是记录自己学过什么，而是将知识转化为能够被验证、复用和分享的成果。
+检验理解程度。 能够把一个技术问题讲清楚，往往意味着自己已经建立了较为完整的知识体系。 建立个人知识库。 将零散的学习笔记整理成结构化、可持续积累的技术资料。 推动实践。 通过总结项目中的问题与解决方案，促使自己真正动手实现，而不是停留在理论层面。 促进知识共享。 让自己的思考和实践成果能够被他人阅读、检验和复用。 展示技术能力。 一篇有深度的技术文章，往往比简单罗列技术栈更能体现一个人的理解与实践能力。 2. 快速搭建一个静态博客 2.1 方案选择 搭建静态博客有很多种方案。本文介绍的是 Hugo &#43; GitHub Pages，它们分别负责网站生成和静态页面托管。
+这套方案具有以下特点：
+轻量易维护： 不需要数据库、后端服务或复杂的运行环境。 写作体验简单： 使用 Markdown 编写文章，无须手动编写 HTML。 构建速度快： Hugo 可以将 Markdown、主题模板和配置文件生成静态 HTML 页面。 部署成本低： GitHub Pages 可以免费托管符合条件的公开静态网站。 便于版本管理： 文章、配置和代码都可以通过 Git 管理。 整体工作流如下：
+编写 Markdown ↓ Hugo 构建静态网站 ↓ GitHub Actions 自动部署 ↓ GitHub Pages 发布网站 完成初始化后，日常写作只需要编辑 Markdown 文件并推送到 GitHub，剩余的构建与部署工作就可以交给 GitHub Actions 自动完成。
+2.2 创建博客 第一步：安装 Hugo Hugo 是一个使用 Go 编写的静态网站生成器。本文以 macOS 为例，使用 Homebrew 安装：
 ...</p>
   </div>
   <footer class="entry-footer">
 
-<span title='2026-10-22 16:17:04 +0800 CST'>October 22, 2026</span>&nbsp;·&nbsp;<span>10 min</span>&nbsp;·&nbsp;<span>2127 words</span></footer>
-  <a class="entry-link" aria-label="post link to Leetecode 二叉树(三)" href="http://localhost:1313/posts/leetecode-tree03/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">Unix/Linux 进程间通信
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p> 本文是基于经典 BSD 进程间通信教程所涉及的概念重新编写的中文学习笔记，并非原文的逐字翻译。
-参考原文： Stuart Sechrest, An Introductory 4.4BSD Interprocess Communication Tutorial 。原文属于 4.4BSD 文档档案。
-一、为什么需要进程间通信？ 现代操作系统通常同时运行大量进程。例如文本编辑器、浏览器、数据库、网络服务、编译器以及系统后台服务，都可能由多个进程协同完成工作。
-进程之间拥有相对独立的地址空间。一个进程中的普通指针通常不能直接访问另一个进程的内存，因此，进程不能像同一个程序中的两个函数那样，直接通过共享变量交换数据。
-例如，一个网络服务器可能将工作划分为多个部分：
-主进程负责监听连接和接收客户端请求。 工作进程负责处理具体请求。 日志进程负责收集并写入日志。 其他辅助进程负责缓存、配置更新或后台任务。 这些进程需要交换数据、传递任务、同步状态，甚至协调资源的使用。这就需要进程间通信机制，即 IPC（Inter-Process Communication）。
-Unix/Linux 提供了多种 IPC 机制，包括：
-匿名管道（Pipe） 命名管道（FIFO） socketpair() Unix Domain Socket TCP Socket UDP Socket 共享内存 消息队列 信号量与其他同步机制 这些机制并不是彼此完全独立的技术。它们反映了操作系统设计中的几个核心问题：
-通信双方如何找到彼此？ 内核如何在两个进程之间传递数据？ 通信是否需要可靠、有序地交付数据？ 通信双方是否必须存在于同一台机器？ 数据是否具有明确的消息边界？ 当一方退出、崩溃或停止读取时，另一方会发生什么？ 理解这些问题，比单纯记住系统调用更重要。
-本文主要围绕 Berkeley Unix 4.4BSD 的经典 IPC 教程所涉及的机制展开，并使用现代 Linux/POSIX C 接口编写示例。原始手册是理解 Unix IPC 设计的重要历史材料，但部分环境细节和接口习惯具有时代特征，因此本文会区分通用概念与现代 Linux 实践。
-二、Unix IPC 的基本设计思想 2.1 将通信抽象为 I/O Unix 的一个重要设计思想是：尽可能使用统一的接口操作不同类型的资源。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-22 15:33:34 +0800 CST'>October 22, 2026</span>&nbsp;·&nbsp;<span>14 min</span>&nbsp;·&nbsp;<span>2960 words</span></footer>
-  <a class="entry-link" aria-label="post link to Unix/Linux 进程间通信" href="http://localhost:1313/posts/unix-linux-ipc/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">[翻译]BSD Socket编程入门
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p> 本文是一篇基于 BSD Socket 基本概念整理的原创中文教程，参考了 Jim Frost 的 BSD Sockets: A Quick And Dirty Primer，并结合现代 POSIX/Linux 编程实践重新组织内容。
-原文：BSD Sockets: A Quick And Dirty Primer
-原文版权信息：Jim Frost，Copyright © 1988, 1994，All Rights Reserved。本文不构成原文的逐字翻译或全文转载。
-一、什么是 Socket？ Socket（套接字）是操作系统提供的一种通信接口，允许两个进程交换数据。
-两个进程可以运行在同一台机器上，也可以运行在通过网络连接的不同机器上。应用程序通过 Socket API 与操作系统交互，由操作系统负责底层的网络通信。
-可以把 Socket 理解为通信的端点：
-应用程序通过 Socket 发送和接收数据。 操作系统负责协议处理、数据传输和连接管理。 TCP、UDP 等传输协议决定数据传输的语义。 在 Linux 中，Socket 通常由一个文件描述符表示，因此可以使用 read()、write() 和 close() 等文件 I/O 接口操作它。
-不过，Socket 并不完全等同于普通文件：网络通信存在连接建立、数据分段、传输失败、对端关闭和超时等特殊问题。
-1.1 两种常见的 Socket 类型 最常见的两种 Internet Socket 是 TCP Socket 和 UDP Socket。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-22 15:27:57 +0800 CST'>October 22, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>737 words</span></footer>
-  <a class="entry-link" aria-label="post link to [翻译]BSD Socket编程入门" href="http://localhost:1313/posts/unix-socket/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">一生一芯-E3阶段笔记
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>课程主要介绍了Linux的使用和一些实用工具的展示，就不过多叙述了。
-讲义笔记 1. 环境配置 PA0网址：https://ysyx.oscc.cc/docs/ics-pa/PA0.html
-我的开发机器为MacBook Pro M4，使用Docker运行x86版本的Ubuntu2404（Rosetta2进行指令翻译）。我的开发机器为WSL上的Ubuntu2404，在其中安装所需的软件：
-apt-get update apt-get install build-essential # build-essential packages, include binary utilities, gcc, make, and so on apt-get install man # on-line reference manual apt-get install gcc-doc # on-line reference manual for gcc apt-get install gdb # GNU debugger apt-get install git # revision control system apt-get install libreadline-dev # a library used later apt-get install libsdl2-dev # a library used later # 生成sshkey $ ssh-keygen -t ed25519 -C &#34;your_email@example.com&#34; # 获取公钥 $ cat ~/.ssh/id_ed25519.pub # 在github中添加公钥 # 测试连接 $ ssh -T git@github.com Hi xxxxxx! You&#39;ve successfully authenticated, but GitHub does not provide shell access. ...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-20 22:46:13 +0800 CST'>October 20, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>683 words</span></footer>
-  <a class="entry-link" aria-label="post link to 一生一芯-E3阶段笔记" href="http://localhost:1313/posts/ysyx-e3/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">一生一芯-E2阶段笔记
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>这一阶段的目的是让我们学会使用C语言编程。因为我已经有丰富的C语言编程经验，所以学习材料中我比较熟悉的内容就一笔带过甚至不记录，仅记录对我来说有价值的内容。
-在线运行C语言的网站：godbolt
-学习教材：《Linux C 编程一站式学习》
-本书包括三大部分：
-C语言入门。介绍基本的C语法，帮助没有任何编程经验的读者理解什么是程序，怎么写程序，培养程序员的思维习惯，找到编程的感觉。前半部分改编自[ThinkCpp]。 C语言本质。结合计算机和操作系统的原理讲解C程序是怎么编译、链接、运行的，同时全面介绍C的语法。位运算的章节改编自亚嵌教育林小竹老师的讲义，链表和二叉树的章节改编自亚嵌教育朱老师的讲义。汇编语言的章节改编自[GroudUp]，在该书的最后一章提到，学习编程有两种Approach，一种是Bottom Up，一种是Top Down，各有优缺点，需要两者结合起来。所以我编这本书的思路是，第一部分Top Down，第二部分Bottom Up，第三部分可以算填了中间的空隙，三部分全都围绕C语言展开。 Linux系统编程。介绍各种Linux系统函数和内核的工作原理。Socket编程的章节改编自亚嵌教育卫剑钒老师的讲义。 C语言是一种面向底层的编程语言，要写好C程序，必须对操作系统的工作原理非常清楚，因为操作系统也是用C写的，我们用C写应用程序直接使用操作系统提供的接口。
-Linux是一种开源的操作系统，你有任何疑问都可以从源代码和文档中找到答案，即使你看不懂源代码，也找不到文档，也很容易找个高手教你，各种邮件列表、新闻组和论坛上从来都不缺乐于助人的高手；而Windows是一种封闭的操作系统，除了微软的员工别人都看不到它的源代码，只能通过文档去猜测它的工作原理，更糟糕的是，微软向来喜欢藏着揶着，好用的功能留着自己用，而不会写到文档里公开。
-1. 程序和编程语言 程序 = 一组指令序列指令，指令无外乎以下几类：
-输入指令，从外部设备读入数据 输出指令，向外部设备输出数据 基本运算，执行算数逻辑运算和访问 测试和分支指令，根据当前状态选择不同的指令执行路径 循环指令，重复执行一组操作 无论程序如何复杂，最终都会落到这些些指令上。
-编写程序可以说就是这样一个过程：把复杂的任务分解成子任务，把子任务再分解成更简单的任务，层层分解，直到最后简单得可以用以上指令来完成。
-平台 = 体系结构 &#43; 操作系统 &#43; 开发库（编译器和链接器）
-高级语言是平台无关的，所以绝大部分程序是用高级语言编写的，只有和硬件关系密切的少数程序（例如驱动程序）才会用到低级语言。
-注意：即使在相同的体系结构和操作系统下，用不同的C编译器（或者同一个C编译器的不同版本）编译同一个程序得到的结果也有可能不同，C语言有些语法特性在C标准中并没有明确规定，各编译器有不同的实现，编译出来的指令的行为特性也会不同，应该尽量避免使用不可移植的语法特性。
-总结：程序由语句或指令组成，计算机只能执行低级语言中的指令（汇编语言的指令要先转成机器码才能执行），高级语言要执行就必须先翻译成低级语言，翻译的方法有两种－－编译和解释，虽然有这样的不便，但高级语言有一个好处是平台无关性。
-习题：解释执行的语言相比编译执行的语言有什么优缺点？
-背景知识：高级语言提供了较高的抽象，大大提高了程序员开发软件的效率，但是机器只能执行一组简单的指令，所以必须先将高级语言程序翻译为机器代码。
-在讨论编译和解释的优缺点之前，先认识一下两者的基本概念：
-解释：每读取一条命令，就立即将其翻译为机器代码进行执行，直至执行完毕或出现错误 编译：先从头到尾读取源文件，将其翻译为机器代码，然后再执行 解释相比编译执行的优缺点：
-优点：非常灵活，在源文件被修改之后无需重新编译 缺点：在运行时进行翻译，性能不如编译执行，并且无法在程序运行前检查出程序中的错误 形式语言（Formal Language）是为了特定应用而人为设计的语言，它必须按照特定的格式进行表达。例如数学家用的数字和运算符号、化学家用的分子式等。编程语言也是一种形式语言，是专门设计用来表达计算过程的形式语言。
-语法规则 = 由符号（Token，词法）&#43; 结构（Structure，语法）
-从某种角度看调试就像侦探工作，根据掌握的线索来推断是什么原因和过程导致了你所看到的结果。调试也像是一门实验科学，每次想到哪里可能有错，就修改程序然后再试一次。如果假设是对的，就能得到预期的正确结果，就可以接着调试下一个Bug，一步一步逼近正确的程序；如果假设错误，只好另外再找思路再做假设。“当你把不可能的全部剔除，剩下的——即使看起来再怎么不可能——就一定是事实。”
-编程和调试是一回事，编程的过程就是逐步调试直到获得期望的结果为止。你应该总是从一个能正确运行的小规模程序开始，每做一步小的改动就立刻进行调试，这样的好处是总有一个正确的程序做参考：如果正确就继续编程，如果不正确，那么一定是刚才的小改动出了问题。
-例如，Linux操作系统包含了成千上万行代码，但它也不是一开始就规划好了内存管理、设备管理、文件系统、网络等等大的模块，一开始它仅仅是Linus Torvalds用来琢磨Intel 80386芯片而写的小程序。据Larry Greenfield 说，“Linus的早期工程之一是编写一个交替打印AAAA和BBBB的程序，这玩意儿后来进化成了Linux。”（引自The Linux User’s Guide Beta1版）在后面的章节中会给出更多关于调试和编程实践的建议。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-20 18:23:11 +0800 CST'>October 20, 2026</span>&nbsp;·&nbsp;<span>22 min</span>&nbsp;·&nbsp;<span>4643 words</span></footer>
-  <a class="entry-link" aria-label="post link to 一生一芯-E2阶段笔记" href="http://localhost:1313/posts/ysyx-e2/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">[转载]从硅片到智能：Jim Keller谈AI算力的未来
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p> 本文是对 Harvard Data Science Review 访谈文章 From Silicon to Intelligence: The Future of AI Compute 的中文阅读笔记与主题整理，并非逐字翻译。访谈嘉宾为芯片架构师、Tenstorrent CEO Jim Keller，访谈者为 Francesca Dominici 和 Harry Archerman。
-原文： From Silicon to Intelligence: The Future of AI Compute 作者： Jim Keller、Francesca Dominici、Harry Archerman 刊物： Harvard Data Science Review，Issue 8.2，Spring 2026 发表日期： 2026 年 7 月 9 日 许可： Creative Commons Attribution 4.0 International（CC BY 4.0） 本文为基于原文的归纳与改编，原文著作权及许可信息以原文页面为准。
-一、为什么值得读这篇访谈？ Jim Keller 是现代处理器设计领域具有代表性的工程师之一。他的职业经历横跨多个计算范式：从 DEC 的计算机系统，到 Apple 的移动处理器、AMD 的 Zen 架构、Tesla 的自动驾驶芯片，再到 Tenstorrent 的 AI 计算与 RISC-V 处理器。
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-19 23:09:45 +0800 CST'>October 19, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>581 words</span></footer>
-  <a class="entry-link" aria-label="post link to [转载]从硅片到智能：Jim Keller谈AI算力的未来" href="http://localhost:1313/posts/jim-keller-future-ai-compute/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">[转载]Linux内核代码风格：官方规范与实践指南
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>Linux 内核代码风格：官方规范与实践指南 原始文档：Linux kernel coding style
-本文根据 Linux 内核官方文档整理，以中文概括核心规则并补充实践说明。具体开发时，应结合目标内核版本、所属子系统的现有代码和相关 API 文档。
-代码风格并非单纯的排版问题。Linux 内核是一个由大量开发者长期协作维护的项目，统一的编码约定可以降低阅读成本，使代码审查更容易进行，也有助于发现资源管理、错误处理和并发访问中的问题。
-本文按官方文档的主要主题梳理相关规范，并重点说明这些规则在 C 语言和 Linux 内核开发中的实际意义。
-1. 缩进与代码布局 1.1 使用 8 字符宽度的制表符缩进 Linux 内核传统代码风格使用 Tab 进行缩进，Tab 宽度为 8 个字符。不要将普通空格当作代码块的缩进字符。
-static int process_item(int value) { if (value &lt; 0) return -EINVAL; return handle_item(value); } 较宽的缩进能够突出代码层级。当函数需要过多缩进时，也是在提醒开发者：控制流可能过于复杂，需要重新审视函数结构。
-1.2 避免一行写多个语句 不要为了节省行数而将多个语句挤在一行，也不要通过逗号运算符绕过大括号约定。
-不推荐：
-if (condition) do_this(); do_that(); 更清晰的写法：
-if (condition) { do_this(); do_that(); } 对于包含多个操作的分支，应使用大括号明确划分代码块。
-1.3 避免过深的嵌套 过多的条件分支和循环会增加理解成本。与其不断增加缩进，不如考虑：
-提前处理错误条件并返回。 将独立职责拆分为辅助函数。 简化条件表达式。 减少不必要的控制流层级。 1.4 控制行长度 官方文档建议通常将单行长度控制在 80 列左右。超长语句应根据逻辑结构合理换行，但不要为了机械满足列数而牺牲可读性。
-函数参数较多时，可以按参数列表的结构进行对齐。
-另外，不要随意拆分用户可见的日志字符串，否则会增加通过日志文本检索代码的难度。
-2. 大括号、空格与运算符 2.1 大括号的位置 对于 if、switch、for、while 等非函数代码块，通常将左大括号放在控制语句行末尾：
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-19 21:44:39 +0800 CST'>October 19, 2026</span>&nbsp;·&nbsp;<span>4 min</span>&nbsp;·&nbsp;<span>646 words</span></footer>
-  <a class="entry-link" aria-label="post link to [转载]Linux内核代码风格：官方规范与实践指南" href="http://localhost:1313/posts/linux-style/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">一生一芯-E1阶段笔记
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>在F阶段我们了解了数字电路的原理（数字信号的表示、存储和处理）和状态机模型，使用Ligisim实现了一个简单的sCPU，并在其上运行了数列求和程序。但是，Logisim的方案难以满足现代处理器设计的需求，因此在E1阶段中我将学习使用HDL（硬件描述语言）实现处理器。
-我的学习路线是：先过了一遍verilog的基本语法，然后刷HDLBits中的题目。
-verilog语法简介：https://vlab.ustc.edu.cn/guide/doc_verilog.html HDLBits 网址：https://hdlbits.01xz.net/wiki/Main_Page HDLBits提供了大量的Verilog的练习题，由浅入深，非常适合verilog的初学者。
-这篇文章的内容主要是我刷HDLBits题目的笔记，请根据需要阅读。
-这两天基本上把HDLBits中的题目全部刷了一遍，大部份题目已经吃透，少部份未能完全理解，后续有时间再复习吧。
-Getting Started Step one Hardware Description Language（硬件描述语言）使用代码来描述数字硬件。
-下面是一个最简单的示例：
-module top_module( output one ); assign one = 1; endmodule 该代码定义了一个名为top_module的module，没有输入，只有一个输出名为one，其中使用assign语句将输出端one置为1。
-Zero 同上，不过这里将输出端置为0。
-module top_module( output zero );// Module body starts after semicolon assign zero = 0; endmodule Verilog Language Basics Wire Create a module with one input and one output that behaves like a wire.
-和物理的连线（wire）不同，verilog中的连线是有方向的。
-我们可以使用assign语句连接输入和输出。
-module top_module( input in, output out ); assign out = in; endmodule Wire4 Create a module with 3 inputs and 4 outputs that behaves like wires that makes these connections:
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-19 16:11:46 +0800 CST'>October 19, 2026</span>&nbsp;·&nbsp;<span>44 min</span>&nbsp;·&nbsp;<span>9260 words</span></footer>
-  <a class="entry-link" aria-label="post link to 一生一芯-E1阶段笔记" href="http://localhost:1313/posts/ysyx-e1/"></a>
-</article>
-
-<article class="post-entry"> 
-  <header class="entry-header">
-    <h2 class="entry-hint-parent">一生一芯-F6阶段笔记
-    </h2>
-  </header>
-  <div class="entry-content">
-    <p>这篇文章的内容：
-改进前面所设计的sISA，新增一条io指令，用于与外部设备进行IO。 对 li 和 bne0这两条指令进行增强，并使用LED条和16进制数码管检查新sISA的实现。 讲义笔记 1. sISA的局限性 在前面的我们成功地根据sISA设计出了简单处理器sCPU，并在其上运行了数列求和程序。但是sISA提供的指令有着局限性：
-li指令中的立即数用4bits表示，仅能装入立即数0～15到寄存器。 bner0指令按绝对地址跳转，地址字段也是4bits，因此跳转目标范围也只有0～15。 当前的sISA不支持IO指令，要检查程序运行的结果只能手动查看寄存器的值，不方便。 2. 增强li和bner0 对li指令和bner0指令进行改进：
-3. 添加io指令 4. 迈向现代化的处理器设计 讲义笔记 1. 改进后的sISA 首先增强 li 和 bner0 指令。然后再添加一条新的指令 io，用于寄存器与外部设备的I/O，得到的新sISA：
-add指令的行为和之前相同 io指令根据方向位i/o进行输入或输出: 当i/o=0时, 表示输入操作, 从编号为idx的设备中读出8位数据, 输入到R[rd]中 当i/o=1时, 表示输出操作, 将R[rd]中的8位数据, 输出到编号为idx的设备中 li指令和之前相比有所不同, 它通过s和imm的组合来表示一个更大的立即数. 上文的&lt;&lt;表示左移运算符, 如果你不太熟悉这个运算符, 可以从另一个角度来理解li指令的行为: s表示将2位的imm放置在8位数据中的哪一段位置。 2. 增强li和bner0 修改立即数生成器，使其能获取更新后的sISA所需的立即数：
-修改ALU中将立即数计算的部分，引入移位运算：
-在PC逻辑中添加PC相对寻址的电路：PC = PC &#43; sign_ext(offset)
-重新编写数列求和程序：
-...</p>
-  </div>
-  <footer class="entry-footer">
-
-<span title='2026-10-19 16:00:30 +0800 CST'>October 19, 2026</span>&nbsp;·&nbsp;<span>2 min</span>&nbsp;·&nbsp;<span>422 words</span></footer>
-  <a class="entry-link" aria-label="post link to 一生一芯-F6阶段笔记" href="http://localhost:1313/posts/ysyx-f6/"></a>
+<span title='2026-10-13 11:44:43 +0800 CST'>October 13, 2026</span>&nbsp;·&nbsp;<span>6 min</span>&nbsp;·&nbsp;<span>1268 words</span></footer>
+  <a class="entry-link" aria-label="post link to 如何快速构建一个静态博客?" href="http://localhost:1313/posts/hello-world/"></a>
 </article>
 <footer class="page-footer">
   <nav class="pagination">
     <a class="prev" href="http://localhost:1313/posts/page/3/">
       «&nbsp;Prev&nbsp;
-    </a>
-    <a class="next" href="http://localhost:1313/posts/page/5/">Next&nbsp;&nbsp;»
     </a>
   </nav>
 </footer>

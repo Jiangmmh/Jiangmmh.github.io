@@ -1,7 +1,7 @@
 ---
 title: "[翻译]BSD Socket编程入门"
 date: '2026-10-22T15:27:57+08:00'
-draft: false
+draft: true
 tags: ["C语言", "Linux", "Socket", "TCP", "网络编程"]
 categories: ["计算机网络"]
 description: "从零理解 BSD Socket API，掌握 TCP 客户端与服务端的工作流程、数据读写、连接关闭和网络字节序。"

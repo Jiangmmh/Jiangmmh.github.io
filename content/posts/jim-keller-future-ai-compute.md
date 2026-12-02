@@ -1,7 +1,7 @@
 ---
 title: "[转载]从硅片到智能：Jim Keller谈AI算力的未来"
 date: '2026-10-19T23:09:45+08:00'
-draft: false
+draft: true
 tags: ["Jim Keller", "AI", "计算机体系结构", "芯片设计", "RISC-V", "Tenstorrent"]
 categories: ["Computer Architecture"]
 ---

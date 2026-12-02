@@ -1,7 +1,7 @@
 ---
-title: "Rust: 深入理解子进程与管道（Process & Pipes）"
+title: "OSCamp-Rust基础1: 深入理解子进程与管道"
 date: '2026-11-23T18:43:52+08:00'
-draft: false
+draft: true
 tags: [进程, 管道]
 categories: [Rust, 开源操作系统训练营]
 ---

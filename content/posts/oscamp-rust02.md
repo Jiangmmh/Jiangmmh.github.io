@@ -1,8 +1,8 @@
 ---
-title: "Rust: no_std"
+title: "OSCamp-Rust基础2: no_std"
 date: '2026-11-24T15:08:06+08:00'
 
-draft: false
+draft: true
 tags: [no_std, 内存分配, 系统调用, 文件描述符, 操作系统]
 categories: [Rust, 开源操作系统训练营]
 ---

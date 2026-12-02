@@ -1,7 +1,7 @@
 ---
 title: "FreeRTOS book 第一章：简介"
 date: '2026-11-16T12:43:57+08:00'
-draft: false
+draft: true
 tags: [FreeRTOS, 实时操作系统]
 categories: [操作系统]
 ---

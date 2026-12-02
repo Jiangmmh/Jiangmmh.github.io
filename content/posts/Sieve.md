@@ -1,7 +1,7 @@
 ---
 title: "埃拉托色尼筛法（Sieve of Eratosthenes）"
 date: '2026-10-26T17:25:46+08:00'
-draft: false
+draft: true
 tags: []
 categories: []
 ---

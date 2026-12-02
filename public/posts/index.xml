@@ -6,532 +6,8 @@
     <description>Recent content in Posts on Minghan的博客</description>
     <generator>Hugo</generator>
     <language>zh-CN</language>
-    <lastBuildDate>Tue, 24 Nov 2026 15:08:06 +0800</lastBuildDate>
+    <lastBuildDate>Thu, 05 Nov 2026 20:23:00 +0800</lastBuildDate>
     <atom:link href="http://localhost:1313/posts/index.xml" rel="self" type="application/rss+xml" />
-    <item>
-      <title>Rust: no_std</title>
-      <link>http://localhost:1313/posts/oscamp-rust02/</link>
-      <pubDate>Tue, 24 Nov 2026 15:08:06 +0800</pubDate>
-      <guid>http://localhost:1313/posts/oscamp-rust02/</guid>
-      <description>&lt;p&gt;Rust 的 &lt;code&gt;std&lt;/code&gt; 并不是语言本身，而是构建在 &lt;code&gt;core&lt;/code&gt; 之上、依赖操作系统的一层库。&lt;code&gt;core&lt;/code&gt; 提供 &lt;code&gt;Option&lt;/code&gt;、&lt;code&gt;Result&lt;/code&gt;、迭代器、原子操作等语言级能力；&lt;code&gt;alloc&lt;/code&gt; 提供 &lt;code&gt;Box&lt;/code&gt;/&lt;code&gt;Vec&lt;/code&gt;/&lt;code&gt;String&lt;/code&gt;，但需要你自己接一个全局分配器；&lt;code&gt;std&lt;/code&gt; 则在此之上叠加文件、网络、线程、&lt;code&gt;println!&lt;/code&gt;、默认 panic 运行时和程序入口。&lt;/p&gt;
-&lt;p&gt;&lt;code&gt;#![no_std]&lt;/code&gt; 做的事情就是去掉 &lt;code&gt;std&lt;/code&gt;，只留下 &lt;code&gt;core&lt;/code&gt;（以及可选的 &lt;code&gt;alloc&lt;/code&gt;）。于是那些原本由操作系统替你完成的事——分配堆内存、打印字符、发起系统调用、管理打开的文件——全部暴露成你要自己写的代码。&lt;/p&gt;
-&lt;p&gt;本文围绕 oscamp 训练营 &lt;code&gt;02_no_std_dev&lt;/code&gt; 目录下的五个练习，完整梳理这条从&amp;quot;内存操作&amp;quot;到&amp;quot;内核资源管理&amp;quot;的演进链路。每个练习都给出核心知识点、完整实现与工程边界说明。&lt;/p&gt;
-&lt;h2 id=&#34;一知识地图五个练习的能力递进&#34;&gt;一、知识地图：五个练习的能力递进&lt;/h2&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;练习&lt;/th&gt;
-					&lt;th&gt;解决的问题&lt;/th&gt;
-					&lt;th&gt;核心机制&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;01_mem_primitives&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;裸机下没有 libc，怎么拷贝/填充/比较内存&lt;/td&gt;
-					&lt;td&gt;&lt;code&gt;ptr::read/write&lt;/code&gt; + 手写循环&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;02_bump_allocator&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;怎么从一段静态内存里分配对象&lt;/td&gt;
-					&lt;td&gt;对齐计算 + &lt;code&gt;AtomicUsize&lt;/code&gt; CAS&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;03_free_list_allocator&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;bump 只进不退，怎么回收复用&lt;/td&gt;
-					&lt;td&gt;侵入式链表 + first-fit&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;04_syscall_wrapper&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;用户态怎么请求内核服务&lt;/td&gt;
-					&lt;td&gt;跨架构 ABI + 内联汇编&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;05_fd_table&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;内核怎么管理进程打开的文件&lt;/td&gt;
-					&lt;td&gt;&lt;code&gt;Vec&amp;lt;Option&amp;lt;Arc&amp;lt;dyn File&amp;gt;&amp;gt;&amp;gt;&lt;/code&gt;&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;这条链路的内在逻辑是：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;内存原语 →  bump 分配 → 自由链表 → 系统调用 → fd 表
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;(操作字节)  (造出堆)    (回收堆)    (请求内核)  (管理文件对象)
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;前两个练习造出&amp;quot;内存能力&amp;quot;，后三个练习接上&amp;quot;内核资源管理能力&amp;quot;。建议按顺序学习：每个练习都建立在前一个的产物之上。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>Rust: 并发同步原语</title>
-      <link>http://localhost:1313/posts/oscamp-rust03/</link>
-      <pubDate>Tue, 24 Nov 2026 13:22:51 +0800</pubDate>
-      <guid>http://localhost:1313/posts/oscamp-rust03/</guid>
-      <description>&lt;p&gt;在操作系统内核与并发编程中，&amp;ldquo;如何让多个线程安全地共享数据&amp;quot;是绕不开的核心命题。Rust 标准库提供了 &lt;code&gt;Mutex&lt;/code&gt;、&lt;code&gt;RwLock&lt;/code&gt;、&lt;code&gt;Atomic&lt;/code&gt; 等成熟工具，但在 &lt;code&gt;no_std&lt;/code&gt; 的内核环境里，这些设施往往要么不可用，要么需要你自己实现。&lt;/p&gt;
-&lt;p&gt;本文围绕 oscamp 训练营 &lt;code&gt;03_os_concurrency&lt;/code&gt; 目录下的五个练习，完整梳理从&lt;strong&gt;原子操作&lt;/strong&gt;到&lt;strong&gt;读写锁&lt;/strong&gt;的演进链路：每一个练习都在补上一个练习的短板——原子计数器解决&amp;quot;无锁计数&amp;rdquo;，内存序解决&amp;quot;多变量可见性&amp;quot;，自旋锁解决&amp;quot;锁住整块数据&amp;quot;，RAII Guard 解决&amp;quot;忘记解锁&amp;quot;，读写锁解决&amp;quot;读多写少的性能浪费&amp;quot;。每个练习都给出核心知识点、完整实现与工程边界说明。&lt;/p&gt;
-&lt;h2 id=&#34;一知识地图五个练习的能力递进&#34;&gt;一、知识地图：五个练习的能力递进&lt;/h2&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;练习&lt;/th&gt;
-					&lt;th&gt;解决的问题&lt;/th&gt;
-					&lt;th&gt;核心机制&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;01_atomic_counter&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;多线程如何安全地改一个数（不用锁）&lt;/td&gt;
-					&lt;td&gt;&lt;code&gt;fetch_add&lt;/code&gt; / &lt;code&gt;compare_exchange&lt;/code&gt; + CAS 循环&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;02_atomic_ordering&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;光有原子不够，还要控制可见性与顺序&lt;/td&gt;
-					&lt;td&gt;Release–Acquire 配对、&lt;code&gt;SeqCst&lt;/code&gt;&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;03_spinlock&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;很多数据不是一个数，要&amp;quot;锁住整块数据&amp;quot;&lt;/td&gt;
-					&lt;td&gt;&lt;code&gt;AtomicBool&lt;/code&gt; + &lt;code&gt;UnsafeCell&lt;/code&gt; + 忙等&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;04_spinlock_guard&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;手动 &lt;code&gt;lock/unlock&lt;/code&gt; 会忘、panic 时不释放&lt;/td&gt;
-					&lt;td&gt;RAII：&lt;code&gt;Deref&lt;/code&gt; / &lt;code&gt;DerefMut&lt;/code&gt; / &lt;code&gt;Drop&lt;/code&gt;&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;05_rwlock&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;读多写少时独占锁太浪费&lt;/td&gt;
-					&lt;td&gt;单个 &lt;code&gt;AtomicU32&lt;/code&gt; 位图 + 写者优先&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;这条链路的内在逻辑是：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;原子值 → 可见性 → 锁住数据 → 自动释放 → 并发策略
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;前两个练习打磨&amp;quot;原子操作&amp;quot;本身，后三个练习把它包装成 progressively 更强的数据结构。&lt;/p&gt;
-&lt;h2 id=&#34;二原子计数器cas-与无锁计数&#34;&gt;二、原子计数器：CAS 与无锁计数&lt;/h2&gt;
-&lt;h3 id=&#34;知识点-1fetch_add-返回的是旧值&#34;&gt;知识点 1：&lt;code&gt;fetch_add&lt;/code&gt; 返回的是旧值&lt;/h3&gt;
-&lt;p&gt;&lt;code&gt;fetch_add(1, Ordering::Relaxed)&lt;/code&gt; 是原子读-改-写操作，返回的是 &lt;strong&gt;incremented 之前&lt;/strong&gt;的值。这正好满足题目&amp;quot;returns the value before increment&amp;quot;的要求。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>Rust: 深入理解子进程与管道（Process &amp; Pipes）</title>
-      <link>http://localhost:1313/posts/oscamp-rust01/</link>
-      <pubDate>Mon, 23 Nov 2026 18:43:52 +0800</pubDate>
-      <guid>http://localhost:1313/posts/oscamp-rust01/</guid>
-      <description>&lt;p&gt;在 Unix/Linux 系统中，启动外部命令并与之交换数据，本质上是操作系统内核原语与用户态封装之间的协作。Rust 标准库通过 &lt;code&gt;std::process::Command&lt;/code&gt; 和 &lt;code&gt;Stdio::piped()&lt;/code&gt;，将底层的 &lt;code&gt;fork()&lt;/code&gt;、&lt;code&gt;execve()&lt;/code&gt;、&lt;code&gt;pipe()&lt;/code&gt;、&lt;code&gt;dup2()&lt;/code&gt; 和 &lt;code&gt;waitpid()&lt;/code&gt; 封装成了类型安全、资源自动回收的接口。&lt;/p&gt;
-&lt;p&gt;本文将围绕一套经典的 Rust 进程与管道练习（涵盖 &lt;code&gt;run_command&lt;/code&gt;、&lt;code&gt;pipe_through_cat&lt;/code&gt;、&lt;code&gt;get_exit_code&lt;/code&gt;、&lt;code&gt;run_command_with_result&lt;/code&gt; 与 &lt;code&gt;pipe_through_grep&lt;/code&gt;），系统梳理背后的操作系统原理、常见陷阱，并补充生产实践中更稳健的处理方式。&lt;/p&gt;
-&lt;h2 id=&#34;一核心-os-原语与-rust-映射&#34;&gt;一、核心 OS 原语与 Rust 映射&lt;/h2&gt;
-&lt;p&gt;理解进程间通信（IPC）和子进程管理时，看清“Rust API 做了什么”和“内核实际发生了什么”同样重要：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;进程创建：&lt;code&gt;Command::new()&lt;/code&gt; + &lt;code&gt;.spawn()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;fork()&lt;/code&gt; + &lt;code&gt;execve()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
-&lt;/ol&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;code&gt;fork()&lt;/code&gt; 复制当前进程上下文生成子进程；&lt;code&gt;execve()&lt;/code&gt; 用目标可执行文件替换子进程的内存镜像（代码段、数据段、栈等）。&lt;/li&gt;
-&lt;li&gt;注意：&lt;code&gt;Command::new(program)&lt;/code&gt; 本身只是一个&lt;strong&gt;配置构建器（Builder）&lt;/strong&gt;，并不会立即创建进程；真正触发系统调用的是 &lt;code&gt;.spawn()&lt;/code&gt;、&lt;code&gt;.output()&lt;/code&gt; 或 &lt;code&gt;.status()&lt;/code&gt;。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;ol start=&#34;2&#34;&gt;
-&lt;li&gt;&lt;strong&gt;管道建立与重定向：&lt;code&gt;Stdio::piped()&lt;/code&gt; → &lt;code&gt;pipe()&lt;/code&gt; + &lt;code&gt;dup2()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
-&lt;/ol&gt;
-&lt;ul&gt;
-&lt;li&gt;匿名管道（pipe）是内核维护的一块环形缓冲区，提供单向字节流，通常用于父子进程通信。&lt;/li&gt;
-&lt;li&gt;&lt;code&gt;pipe()&lt;/code&gt; 创建一对文件描述符（读端 &lt;code&gt;fd[0]&lt;/code&gt; 与写端 &lt;code&gt;fd[1]&lt;/code&gt;）；在子进程 &lt;code&gt;execve()&lt;/code&gt; 之前，通过 &lt;code&gt;dup2()&lt;/code&gt; 将管道端重定向到子进程的标准输入（&lt;code&gt;stdin&lt;/code&gt;, fd 0）或标准输出（&lt;code&gt;stdout&lt;/code&gt;, fd 1）。&lt;/li&gt;
-&lt;li&gt;如果不显式指定 &lt;code&gt;.stdout(Stdio::piped())&lt;/code&gt;，子进程默认继承父进程的标准输出，数据会直接流向终端或父进程的 &lt;code&gt;stdout&lt;/code&gt;，父进程无法在内存中捕获字节流。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;ol start=&#34;3&#34;&gt;
-&lt;li&gt;&lt;strong&gt;等待与回收：&lt;code&gt;.wait()&lt;/code&gt; / &lt;code&gt;.output()&lt;/code&gt; / &lt;code&gt;.status()&lt;/code&gt; → &lt;code&gt;waitpid()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
-&lt;/ol&gt;
-&lt;ul&gt;
-&lt;li&gt;父进程需要通过 &lt;code&gt;waitpid()&lt;/code&gt; 等待子进程结束并回收退出状态，避免产生&lt;strong&gt;僵尸进程（Zombie Process）&lt;/strong&gt;。&lt;/li&gt;
-&lt;li&gt;&lt;code&gt;ExitStatus::code()&lt;/code&gt; 提取的是正常退出时的退出码（通常为 &lt;code&gt;0..=255&lt;/code&gt;）；若进程被信号终止（如 &lt;code&gt;SIGKILL&lt;/code&gt;、&lt;code&gt;SIGPIPE&lt;/code&gt;），&lt;code&gt;.code()&lt;/code&gt; 会返回 &lt;code&gt;None&lt;/code&gt;。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;ol start=&#34;4&#34;&gt;
-&lt;li&gt;&lt;strong&gt;资源与生命周期管理：RAII 与 &lt;code&gt;drop()&lt;/code&gt; → &lt;code&gt;close()&lt;/code&gt;&lt;/strong&gt;&lt;/li&gt;
-&lt;/ol&gt;
-&lt;ul&gt;
-&lt;li&gt;文件描述符属于稀缺内核资源。Rust 利用所有权机制在句柄被 &lt;code&gt;drop&lt;/code&gt; 时关闭对应的文件描述符。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;双向管道中最经典的死锁/阻塞点&lt;/strong&gt;：父进程持有子进程 &lt;code&gt;stdin&lt;/code&gt; 的写端句柄。如果父进程写完数据后不及时 &lt;code&gt;drop(stdin)&lt;/code&gt;，写端一直保持打开状态，子进程（如 &lt;code&gt;cat&lt;/code&gt; 或 &lt;code&gt;grep&lt;/code&gt;）就会一直等待更多输入而无法收到 &lt;code&gt;EOF&lt;/code&gt;，从而卡死。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h2 id=&#34;二五个练习场景拆解与实现要点&#34;&gt;二、五个练习场景拆解与实现要点&lt;/h2&gt;
-&lt;h3 id=&#34;1-基础命令执行与输出捕获run_command&#34;&gt;1. 基础命令执行与输出捕获：&lt;code&gt;run_command&lt;/code&gt;&lt;/h3&gt;
-&lt;p&gt;目标：运行命令并捕获其标准输出字符串。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>LKD阅读笔记-第五章-系统调用</title>
-      <link>http://localhost:1313/posts/lkd05/</link>
-      <pubDate>Tue, 17 Nov 2026 21:32:53 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkd05/</guid>
-      <description>&lt;h2 id=&#34;一系统调用用户空间与内核空间的桥梁&#34;&gt;一、系统调用：用户空间与内核空间的桥梁&lt;/h2&gt;
-&lt;h3 id=&#34;11-为什么需要系统调用&#34;&gt;1.1 为什么需要系统调用？&lt;/h3&gt;
-&lt;p&gt;在现代操作系统中，程序通常运行在用户空间（User Space），而操作系统内核运行在内核空间（Kernel Space）。&lt;/p&gt;
-&lt;p&gt;这种划分并不是简单的软件组织方式，而是一种重要的安全机制。&lt;/p&gt;
-&lt;p&gt;用户程序不能随意访问物理设备、修改内核数据结构，也不能直接操作其他进程的内存。例如：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;读取磁盘文件，需要操作系统提供文件系统和块设备支持。&lt;/li&gt;
-&lt;li&gt;创建进程，需要操作系统分配资源并建立进程控制结构。&lt;/li&gt;
-&lt;li&gt;申请内存，需要操作系统管理虚拟地址空间和物理内存。&lt;/li&gt;
-&lt;li&gt;访问网络，需要操作系统提供网络协议栈和网卡驱动。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;如果允许用户程序直接执行这些操作，将会带来严重的问题：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;安全性问题&lt;/strong&gt;：恶意程序可能访问其他进程的数据，甚至修改内核代码和数据。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;资源管理问题&lt;/strong&gt;：多个程序可能同时操作同一设备，导致资源冲突。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;系统稳定性问题&lt;/strong&gt;：用户程序中的错误可能直接破坏整个系统。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;抽象与兼容性问题&lt;/strong&gt;：应用程序需要面对不同硬件设备的具体实现，难以形成统一的软件接口。&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;因此，操作系统需要提供一种受控的机制，让用户程序能够请求内核完成特权操作。&lt;/p&gt;
-&lt;p&gt;这就是系统调用（System Call）。&lt;/p&gt;
-&lt;p&gt;系统调用是用户空间访问内核服务的正式接口。用户程序提出请求，内核检查请求是否合法，在必要的权限范围内完成操作，然后将执行结果返回给用户程序。&lt;/p&gt;
-&lt;p&gt;例如：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-c&#34; data-lang=&#34;c&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;fcntl.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;cp&#34;&gt;#include&lt;/span&gt; &lt;span class=&#34;cpf&#34;&gt;&amp;lt;unistd.h&amp;gt;&lt;/span&gt;&lt;span class=&#34;cp&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;main&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;kt&#34;&gt;void&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;open&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;s&#34;&gt;&amp;#34;hello.txt&amp;#34;&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;O_RDONLY&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;if&lt;/span&gt; &lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;&amp;lt;&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;1&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;char&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;[&lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;128&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;];&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;kt&#34;&gt;ssize_t&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;n&lt;/span&gt; &lt;span class=&#34;o&#34;&gt;=&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;read&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;,&lt;/span&gt; &lt;span class=&#34;k&#34;&gt;sizeof&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;buf&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;));&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;nf&#34;&gt;close&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;fd&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;);&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;return&lt;/span&gt; &lt;span class=&#34;mi&#34;&gt;0&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;这里的 &lt;code&gt;open()&lt;/code&gt;、&lt;code&gt;read()&lt;/code&gt; 和 &lt;code&gt;close()&lt;/code&gt; 都是应用程序常用的接口，它们最终会通过系统调用机制请求内核提供服务。&lt;/p&gt;
-&lt;p&gt;需要注意的是，系统调用不仅仅是一个函数调用。它还涉及 CPU 特权级切换、寄存器参数传递、内核入口处理、权限检查以及返回用户空间等过程。&lt;/p&gt;
-&lt;h3 id=&#34;12-用户空间与内核空间&#34;&gt;1.2 用户空间与内核空间&lt;/h3&gt;
-&lt;p&gt;现代处理器通常提供不同的特权级别，用来限制程序能够执行的操作。&lt;/p&gt;
-&lt;p&gt;以 x86 架构为例，通常涉及：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;Ring 0：最高特权级，Linux 内核运行在这一层。&lt;/li&gt;
-&lt;li&gt;Ring 3：较低特权级，普通用户程序运行在这一层。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;用户程序运行在 Ring 3，不能执行某些特权指令，也不能直接访问受保护的内核地址空间。&lt;/p&gt;
-&lt;p&gt;当用户程序需要内核服务时，必须通过处理器提供的受控入口进入内核。&lt;/p&gt;
-&lt;p&gt;需要区分两个概念：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;特权级切换（Privilege Level Transition）&lt;/strong&gt;：CPU 从用户态进入内核态，或者反向返回。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;进程上下文切换（Context Switch）&lt;/strong&gt;：CPU 从一个进程切换到另一个进程。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;二者不是一回事。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>FreeRTOS book 第一章：简介</title>
-      <link>http://localhost:1313/posts/freertos1/</link>
-      <pubDate>Mon, 16 Nov 2026 12:43:57 +0800</pubDate>
-      <guid>http://localhost:1313/posts/freertos1/</guid>
-      <description>&lt;h1 id=&#34;一freertos-是什么&#34;&gt;一、FreeRTOS 是什么？&lt;/h1&gt;
-&lt;h2 id=&#34;11-freertos-的基本介绍&#34;&gt;1.1 FreeRTOS 的基本介绍&lt;/h2&gt;
-&lt;p&gt;FreeRTOS 是一套面向嵌入式系统的开源软件，主要由实时内核（Real-Time Kernel）以及一系列提供辅助功能的模块化软件库组成。&lt;/p&gt;
-&lt;p&gt;它最初由 Richard Barry 于 2003 年左右开发，后来由 Amazon Web Services（AWS）接手维护。FreeRTOS 使用 MIT 开源许可证，既可以用于个人项目，也可以用于商业产品。&lt;/p&gt;
-&lt;p&gt;FreeRTOS 的主要目标是为微控制器（MCU）和小型微处理器提供实时多任务处理能力。&lt;/p&gt;
-&lt;p&gt;在没有 RTOS 的传统裸机程序中，应用程序通常由一个主循环控制：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-c&#34; data-lang=&#34;c&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;kt&#34;&gt;int&lt;/span&gt; &lt;span class=&#34;nf&#34;&gt;main&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;kt&#34;&gt;void&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;nf&#34;&gt;hardware_init&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;();&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;k&#34;&gt;while&lt;/span&gt; &lt;span class=&#34;p&#34;&gt;(&lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;1&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;)&lt;/span&gt; &lt;span class=&#34;p&#34;&gt;{&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;nf&#34;&gt;read_sensor&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;();&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;nf&#34;&gt;process_data&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;();&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;nf&#34;&gt;update_display&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;();&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        &lt;span class=&#34;nf&#34;&gt;handle_communication&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;();&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    &lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;}&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;这种方式也被称为 Super Loop（超级循环）或前后台系统。&lt;/p&gt;
-&lt;p&gt;当应用程序比较简单时，这种结构完全可行。但是，随着功能不断增加，系统可能同时需要：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;周期性采集传感器数据。&lt;/li&gt;
-&lt;li&gt;实时响应外部事件。&lt;/li&gt;
-&lt;li&gt;更新显示界面。&lt;/li&gt;
-&lt;li&gt;处理通信协议。&lt;/li&gt;
-&lt;li&gt;执行控制算法。&lt;/li&gt;
-&lt;li&gt;管理设备状态。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;如果所有功能都放在一个循环中，就需要开发者自行管理每个功能的执行时机、执行顺序以及等待时间。&lt;/p&gt;
-&lt;p&gt;例如，通信处理过程中如果需要等待数据，可能会影响传感器采集；如果某个功能执行时间过长，也可能导致其他功能错过执行时机。&lt;/p&gt;
-&lt;p&gt;FreeRTOS 通过引入任务（Task）和调度器（Scheduler），将应用程序组织成多个相对独立的执行单元，并由内核决定哪个任务获得 CPU 执行权。&lt;/p&gt;
-&lt;p&gt;可以将其理解为：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                 Application
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                      |
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        +-------------+-------------+
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        |             |             |
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;    Sensor Task   Control Task   Communication Task
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        |             |             |
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        +-------------+-------------+
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                      |
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                FreeRTOS Kernel
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                      |
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;                  Hardware
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;每个任务负责一项相对独立的工作，任务之间通过内核提供的通信和同步机制协作。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>Linux设备驱动开发-Ch2-Linux内核模块</title>
-      <link>http://localhost:1313/posts/lkdd2/</link>
-      <pubDate>Sat, 14 Nov 2026 10:56:37 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkdd2/</guid>
-      <description>&lt;h1 id=&#34;一内核模块简介&#34;&gt;一、内核模块简介&lt;/h1&gt;
-&lt;h2 id=&#34;11-什么是内核模块&#34;&gt;1.1 什么是内核模块？&lt;/h2&gt;
-&lt;p&gt;Linux 内核采用模块化设计，允许开发者通过添加独立的软件组件来扩展内核功能，而不需要每次修改内核都重新编译整个内核。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;内核模块（Kernel Module）&lt;/strong&gt; 是一种能够在运行时动态加载到 Linux 内核中，并在不再需要时动态卸载的软件组件。&lt;/p&gt;
-&lt;p&gt;当内核模块用于控制和管理特定硬件设备时，它通常被称为&lt;strong&gt;设备驱动程序（Device Driver）&lt;/strong&gt;。&lt;/p&gt;
-&lt;p&gt;例如：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;网络设备驱动程序：负责管理网卡，处理网络数据包。&lt;/li&gt;
-&lt;li&gt;块设备驱动程序：负责管理磁盘、SSD 等存储设备。&lt;/li&gt;
-&lt;li&gt;字符设备驱动程序：负责管理串口、终端等字符设备。&lt;/li&gt;
-&lt;li&gt;文件系统模块：为内核提供额外的文件系统支持。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;需要注意：并不是所有内核模块都是设备驱动程序。Linux 还使用模块实现文件系统、加密算法、网络协议以及其他可选内核功能。&lt;/p&gt;
-&lt;h2 id=&#34;12-静态模块与动态模块&#34;&gt;1.2 静态模块与动态模块&lt;/h2&gt;
-&lt;p&gt;Linux 内核功能可以通过两种方式集成到内核中。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;1. 静态模块（Built-in Modules）&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;静态模块也称为内置模块。在构建内核时，通过配置文件 &lt;code&gt;.config&lt;/code&gt; 选择需要启用的功能，并将对应源代码编译为目标文件，最终链接到内核映像文件中。&lt;/p&gt;
-&lt;p&gt;例如：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;CONFIG_EXT4_FS=y
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;CONFIG_E1000=y
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;其中 &lt;code&gt;y&lt;/code&gt; 表示将对应功能编译进内核。&lt;/p&gt;
-&lt;p&gt;优点：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;不需要额外执行模块加载操作。&lt;/li&gt;
-&lt;li&gt;内核启动时即可使用相关功能。&lt;/li&gt;
-&lt;li&gt;不存在模块加载和卸载带来的额外管理开销。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;缺点：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;修改代码后通常需要重新构建内核。&lt;/li&gt;
-&lt;li&gt;无法在运行时独立卸载某个内置功能。&lt;/li&gt;
-&lt;li&gt;内置功能通常会一直占用内核映像及相应的运行时资源。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;2. 动态模块（Loadable Kernel Modules，LKM）&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;动态模块与内核映像文件相互独立，通常以 &lt;code&gt;.ko&lt;/code&gt;（Kernel Object）作为文件扩展名。&lt;/p&gt;
-&lt;p&gt;它们可以在系统运行期间动态加载和卸载。&lt;/p&gt;
-&lt;p&gt;例如：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;sudo insmod helloworld.ko
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;sudo rmmod helloworld
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;优点：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;不需要重新编译和启动整个内核即可扩展功能。&lt;/li&gt;
-&lt;li&gt;可以按需加载功能，减少不必要的内核常驻代码。&lt;/li&gt;
-&lt;li&gt;便于开发和调试驱动程序。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;缺点：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;模块必须与目标内核的版本、配置及符号接口兼容。&lt;/li&gt;
-&lt;li&gt;模块加载、卸载以及模块间依赖需要额外管理。&lt;/li&gt;
-&lt;li&gt;模块运行在内核态，错误可能导致整个系统崩溃。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;补充：&lt;/strong&gt; 动态模块虽然能够独立加载，但并不意味着它完全不依赖内核。模块仍然需要使用目标内核提供的头文件、配置、符号和构建环境。&lt;/p&gt;
-&lt;h2 id=&#34;13-内核模块相关配置&#34;&gt;1.3 内核模块相关配置&lt;/h2&gt;
-&lt;p&gt;Linux 内核提供以下配置选项：&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>LKD阅读笔记-第四章-进程调度</title>
-      <link>http://localhost:1313/posts/lkd04/</link>
-      <pubDate>Sun, 08 Nov 2026 21:20:53 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkd04/</guid>
-      <description>&lt;h1 id=&#34;一进程调度what--why&#34;&gt;一、进程调度：What &amp;amp; Why？&lt;/h1&gt;
-&lt;p&gt;上一章介绍了进程管理，讨论了 Linux 如何创建、管理和销毁进程。本章进一步讨论一个核心问题：&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;当系统中存在多个可运行进程，但 CPU 资源有限时，内核应该选择哪个进程运行？&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;这就是进程调度（Process Scheduling）。&lt;/p&gt;
-&lt;p&gt;进程调度器（Process Scheduler）是内核中负责分配处理器时间的子系统，它决定：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;哪个进程获得 CPU？&lt;/li&gt;
-&lt;li&gt;进程什么时候获得 CPU？&lt;/li&gt;
-&lt;li&gt;进程可以运行多长时间？&lt;/li&gt;
-&lt;li&gt;什么时候应该暂停当前进程，让其他进程运行？&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;调度器是多任务操作系统的基础。它通过合理分配 CPU 时间，使多个进程能够交替执行，让用户感觉多个程序似乎在同时运行。&lt;/p&gt;
-&lt;h2 id=&#34;11-调度器的基本目标&#34;&gt;1.1 调度器的基本目标&lt;/h2&gt;
-&lt;p&gt;假设一台单核计算机上存在三个进程：&lt;/p&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;进程&lt;/th&gt;
-					&lt;th&gt;类型&lt;/th&gt;
-					&lt;th&gt;当前状态&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;A&lt;/td&gt;
-					&lt;td&gt;文本编辑器&lt;/td&gt;
-					&lt;td&gt;等待键盘输入&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;B&lt;/td&gt;
-					&lt;td&gt;视频编码&lt;/td&gt;
-					&lt;td&gt;正在计算&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;C&lt;/td&gt;
-					&lt;td&gt;后台任务&lt;/td&gt;
-					&lt;td&gt;等待运行&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;CPU 在同一时刻只能执行一个进程。&lt;/p&gt;
-&lt;p&gt;如果 A 正在等待用户输入，继续让 A 占用 CPU 显然没有意义；此时应该让 B 或 C 运行。&lt;/p&gt;
-&lt;p&gt;因此，调度器的一个基本原则是：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;只要系统中存在可运行进程，CPU 就应该尽可能保持忙碌。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;注意，这里有一个重要概念：&lt;strong&gt;Runnable（可运行）不等于 Running（正在运行）&lt;/strong&gt;。&lt;/p&gt;
-&lt;p&gt;一个进程可能处于以下两种情况：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;正在 CPU 上执行。&lt;/li&gt;
-&lt;li&gt;已经具备执行条件，只是在等待 CPU 资源。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;而正在等待磁盘 I/O、键盘输入、网络数据或其他事件的进程，属于阻塞状态（Blocked），暂时不参与 CPU 调度。&lt;/p&gt;
-&lt;p&gt;例如，一个进程执行 &lt;code&gt;read()&lt;/code&gt;，但磁盘数据尚未准备好，它就可能进入睡眠状态。此时调度器应该选择其他可运行进程，而不是让它不断占用 CPU 检查数据是否到达。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>LKD阅读笔记-第三章-进程管理</title>
-      <link>http://localhost:1313/posts/lkd03/</link>
-      <pubDate>Fri, 06 Nov 2026 21:07:12 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkd03/</guid>
-      <description>&lt;h1 id=&#34;一进程是什么&#34;&gt;一、进程是什么？&lt;/h1&gt;
-&lt;p&gt;进程（Process）是程序执行过程中的一个实例。&lt;/p&gt;
-&lt;p&gt;程序（Program）是存储在磁盘上的静态指令和数据，而进程是程序运行时的动态实体。一个程序可以对应多个进程；一个进程也不只是代码本身，它还拥有自己的运行状态、虚拟地址空间、打开的文件、信号处理信息以及处理器上下文等资源。&lt;/p&gt;
-&lt;p&gt;从操作系统的角度看，进程是资源分配和管理的重要单位，也是内核进行调度和管理的基本对象。&lt;/p&gt;
-&lt;p&gt;一个进程通常包含以下几个方面：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;代码和数据&lt;/strong&gt;：程序的指令以及全局变量、静态变量等。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;虚拟地址空间&lt;/strong&gt;：进程可以访问的虚拟内存范围。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;打开的文件&lt;/strong&gt;：进程持有的文件描述符及其对应的内核对象。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;处理器上下文&lt;/strong&gt;：程序计数器、寄存器、栈指针等运行状态。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;进程控制信息&lt;/strong&gt;：进程 ID、父进程、状态、调度信息等。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;需要注意：&lt;strong&gt;进程是内核管理的实体，而不是简单的一段代码。&lt;/strong&gt;&lt;/p&gt;
-&lt;h1 id=&#34;二进程描述符与-task_struct&#34;&gt;二、进程描述符与 task_struct&lt;/h1&gt;
-&lt;h2 id=&#34;21-什么是进程描述符&#34;&gt;2.1 什么是进程描述符？&lt;/h2&gt;
-&lt;p&gt;内核需要一种数据结构来描述和管理进程。&lt;/p&gt;
-&lt;p&gt;Linux 使用 &lt;code&gt;struct task_struct&lt;/code&gt; 表示进程描述符（Process Descriptor）。它定义在：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-c&#34; data-lang=&#34;c&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;n&#34;&gt;include&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;/&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;linux&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;/&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;sched&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;h&lt;/span&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;每一个进程都有一个对应的 &lt;code&gt;task_struct&lt;/code&gt;，内核通过它获取进程的状态、调度信息、内存管理信息以及其他资源。&lt;/p&gt;
-&lt;p&gt;可以把 &lt;code&gt;task_struct&lt;/code&gt; 理解为内核管理进程的核心控制块，类似于其他操作系统中的 PCB（Process Control Block）。&lt;/p&gt;
-&lt;p&gt;Linux 的进程描述符包含大量信息，常见字段如下：&lt;/p&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;字段&lt;/th&gt;
-					&lt;th&gt;作用&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;state&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;进程当前状态&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;pid&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;进程 ID&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;tgid&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;线程组 ID&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;flags&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;进程标志&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;prio&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;动态优先级&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;static_prio&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;静态优先级&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;normal_prio&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;普通优先级&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;policy&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;调度策略&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;mm&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;进程内存描述符&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;active_mm&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;当前活动地址空间&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;parent&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;父进程&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;children&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;子进程链表&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;real_parent&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;实际父进程&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;files&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;打开的文件信息&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;fs&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;文件系统相关信息&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;signal&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;信号相关信息&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;sighand&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;信号处理信息&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;&lt;code&gt;tasks&lt;/code&gt;&lt;/td&gt;
-					&lt;td&gt;进程任务链表节点&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;注意：这里列出的是帮助理解的代表性字段，不意味着不同 Linux 内核版本中的字段布局完全一致。Linux 内核数据结构会随着版本不断演进。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>UCB CS186 Project 1：SQL </title>
-      <link>http://localhost:1313/posts/cs186-proj1/</link>
-      <pubDate>Fri, 06 Nov 2026 20:57:50 +0800</pubDate>
-      <guid>http://localhost:1313/posts/cs186-proj1/</guid>
-      <description>&lt;h1 id=&#34;一项目介绍&#34;&gt;一、项目介绍&lt;/h1&gt;
-&lt;p&gt;&lt;a href=&#34;https://cs186berkeley.net/&#34;&gt;UCB CS186: Introduction to Database Systems&lt;/a&gt; 是加州大学伯克利分校开设的数据库系统课程。课程通过理论讲解与编程项目相结合的方式，帮助学生理解数据库系统的设计与实现。&lt;/p&gt;
-&lt;p&gt;Project 1 主要围绕 SQL 展开，通过查询真实数据集，练习关系型数据库中最常用的查询操作。&lt;/p&gt;
-&lt;p&gt;本项目使用 Lahman Baseball Database，包含了大量美国职业棒球运动员的个人信息、比赛记录、球队信息、薪资以及名人堂入选记录等数据。&lt;/p&gt;
-&lt;p&gt;项目主要涉及以下 SQL 知识：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;基础查询：&lt;code&gt;SELECT&lt;/code&gt;、&lt;code&gt;WHERE&lt;/code&gt;、&lt;code&gt;ORDER BY&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;聚合查询：&lt;code&gt;GROUP BY&lt;/code&gt;、&lt;code&gt;HAVING&lt;/code&gt;、&lt;code&gt;COUNT&lt;/code&gt;、&lt;code&gt;SUM&lt;/code&gt;、&lt;code&gt;AVG&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;多表查询：&lt;code&gt;INNER JOIN&lt;/code&gt;、&lt;code&gt;LEFT JOIN&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;子查询与公共表表达式：&lt;code&gt;WITH&lt;/code&gt;、&lt;code&gt;CTE&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;窗口函数：&lt;code&gt;LAG()&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;条件表达式：&lt;code&gt;CASE WHEN&lt;/code&gt;；&lt;/li&gt;
-&lt;li&gt;数据分桶与统计分析。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;虽然这些内容都是 SQL 的基础知识，但通过本项目，可以进一步理解如何将实际业务需求转换为关系代数和 SQL 查询。&lt;/p&gt;
-&lt;h2 id=&#34;11-环境准备&#34;&gt;1.1 环境准备&lt;/h2&gt;
-&lt;p&gt;首先拉取项目仓库：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;git clone https://github.com/berkeley-cs186/sp26-proj1.git
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;nb&#34;&gt;cd&lt;/span&gt; sp26-proj1
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;下载数据库文件：&lt;a href=&#34;https://github.com/songsi1111/CS186-proj1/blob/main/lahman.db&#34;&gt;lahman.db&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;将数据库文件放到项目要求的位置。&lt;/p&gt;
-&lt;p&gt;本项目使用 SQLite，因此可以直接使用 SQLite 命令行工具查看数据库。&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;sqlite3 lahman.db
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;查看数据库中的表：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;tables&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;查看表结构：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;people&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;batting&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;salaries&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;也可以直接查询部分数据：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;SELECT&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;o&#34;&gt;*&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;FROM&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;people&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;LIMIT&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;10&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
-&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;建议在正式开始之前，先了解数据表的结构以及表之间的关联关系。对于数据库查询任务而言，理解数据模型往往比直接编写 SQL 更重要。&lt;/p&gt;</description>
-    </item>
     <item>
       <title>关于Git的一切</title>
       <link>http://localhost:1313/posts/git-intro/</link>
@@ -616,70 +92,6 @@
 &lt;p&gt;xv6 的 Shell 源码位于：&lt;/p&gt;</description>
     </item>
     <item>
-      <title>LevelDB源码学习: 调试环境</title>
-      <link>http://localhost:1313/posts/leveldb01/</link>
-      <pubDate>Thu, 05 Nov 2026 17:36:38 +0800</pubDate>
-      <guid>http://localhost:1313/posts/leveldb01/</guid>
-      <description>&lt;h1 id=&#34;一为什么选择-leveldb&#34;&gt;一、为什么选择 LevelDB&lt;/h1&gt;
-&lt;p&gt;&lt;a href=&#34;https://github.com/google/leveldb&#34;&gt;LevelDB&lt;/a&gt; 是 Google 开源的一款高性能嵌入式 Key-Value 存储引擎，使用 C++ 编写。它提供有序的键值映射，支持基本的 Put、Get、Delete 操作，同时支持批量写入、快照、迭代器以及数据压缩。&lt;/p&gt;
-&lt;p&gt;LevelDB 虽然不是一个完整的关系型数据库，但它的实现涉及很多值得深入学习的系统编程技术：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;LSM-Tree：&lt;/strong&gt; 理解日志结构合并树的基本设计思想。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;WAL：&lt;/strong&gt; 理解预写日志如何保证写入的持久性。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;MemTable：&lt;/strong&gt; 理解内存中的有序数据结构及其实现。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;SSTable：&lt;/strong&gt; 理解磁盘上的有序数据组织方式。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Compaction：&lt;/strong&gt; 理解后台数据合并、磁盘空间回收和读写放大的权衡。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Cache：&lt;/strong&gt; 理解缓存设计及引用计数。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;并发控制：&lt;/strong&gt; 理解互斥锁、条件变量和后台任务调度。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;相比从零开始阅读一个大型数据库，LevelDB 的代码规模相对适中，非常适合作为深入学习存储引擎的起点。&lt;/p&gt;
-&lt;p&gt;本文以 Apple Silicon Mac（M 系列芯片）为例，搭建一套可以进行源码阅读、单步调试、单元测试和性能测试的开发环境。&lt;/p&gt;
-&lt;h1 id=&#34;二环境准备&#34;&gt;二、环境准备&lt;/h1&gt;
-&lt;h2 id=&#34;21-开发环境&#34;&gt;2.1 开发环境&lt;/h2&gt;
-&lt;p&gt;本文使用以下工具：&lt;/p&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;工具&lt;/th&gt;
-					&lt;th&gt;用途&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;macOS&lt;/td&gt;
-					&lt;td&gt;开发操作系统&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;Apple Clang&lt;/td&gt;
-					&lt;td&gt;C/C++ 编译器&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;CMake&lt;/td&gt;
-					&lt;td&gt;项目构建系统&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;Ninja&lt;/td&gt;
-					&lt;td&gt;可选的构建后端&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;LLDB&lt;/td&gt;
-					&lt;td&gt;源码级调试器&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;Git&lt;/td&gt;
-					&lt;td&gt;源码版本管理&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;VS Code&lt;/td&gt;
-					&lt;td&gt;代码阅读和编辑&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;LevelDB 当前主线要求 C++17，CMake 工程要求 CMake 3.22 或更新版本。因此，需要提前准备合适的工具链。&lt;/p&gt;
-&lt;h2 id=&#34;22-安装-xcode-command-line-tools&#34;&gt;2.2 安装 Xcode Command Line Tools&lt;/h2&gt;
-&lt;p&gt;macOS 可以直接使用 Apple 提供的 Clang 工具链。&lt;/p&gt;</description>
-    </item>
-    <item>
       <title>MIT6.1810: Lab6 Lock</title>
       <link>http://localhost:1313/posts/xv6-lab6-lock/</link>
       <pubDate>Thu, 05 Nov 2026 16:41:33 +0800</pubDate>
@@ -732,128 +144,6 @@
 &lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;test4 FAIL m &lt;span class=&#34;m&#34;&gt;190242&lt;/span&gt; n &lt;span class=&#34;m&#34;&gt;989593&lt;/span&gt;
 &lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;h3 id=&#34;11-理解锁竞争统计&#34;&gt;1.1 理解锁竞争统计&lt;/h3&gt;
 &lt;p&gt;在 lab lock 版本中，&lt;code&gt;acquire()&lt;/code&gt; 函数会记录两个指标：&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>论文阅读：Practical, Transparent Operating System Support for Superpages</title>
-      <link>http://localhost:1313/posts/huge_page/</link>
-      <pubDate>Wed, 04 Nov 2026 11:50:28 +0800</pubDate>
-      <guid>http://localhost:1313/posts/huge_page/</guid>
-      <description>&lt;h1 id=&#34;一论文概述&#34;&gt;一、论文概述&lt;/h1&gt;
-&lt;p&gt;&lt;strong&gt;论文：&lt;/strong&gt; Practical, Transparent Operating System Support for Superpages&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;作者：&lt;/strong&gt; Juan Navarro, Sitaram Iyer, Peter Druschel, Alan Cox&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;发表会议：&lt;/strong&gt; OSDI 2002&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;研究方向：&lt;/strong&gt; Virtual Memory、Superpages、Memory Management&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;论文链接：&lt;/strong&gt; &lt;a href=&#34;https://www.usenix.org/events/osdi02/tech/full_papers/navarro/navarro.pdf&#34;&gt;Practical, Transparent Operating System Support for Superpages&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;这篇论文研究了一个非常实际的操作系统问题：如何在不要求应用程序修改代码的情况下，让操作系统透明地使用大页（Superpages），从而降低虚拟地址转换的开销，提高程序性能。&lt;/p&gt;
-&lt;p&gt;现代处理器使用 TLB（Translation Lookaside Buffer）缓存虚拟地址到物理地址的转换关系。随着物理内存容量和应用程序工作集不断增大，有限的 TLB 容量越来越难以覆盖整个工作集，TLB Miss 可能成为影响程序性能的重要因素。&lt;/p&gt;
-&lt;p&gt;使用更大的页面可以显著提高 TLB Coverage，减少 TLB Miss。但是，大页也带来了新的挑战：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;大页要求物理内存连续且满足对齐要求。&lt;/li&gt;
-&lt;li&gt;物理内存长期运行后容易产生碎片。&lt;/li&gt;
-&lt;li&gt;如果应用只使用大页中的一小部分，会造成严重的内部碎片。&lt;/li&gt;
-&lt;li&gt;大页粒度较粗，不利于精细的页面回收和 Dirty Page 管理。&lt;/li&gt;
-&lt;li&gt;操作系统需要在性能、内存利用率和管理开销之间进行权衡。&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;论文基于 FreeBSD 4.3，在 Alpha 处理器上实现了一套透明的多级 Superpage 管理机制。它不仅解决了大页分配问题，还重新设计了页面置换、页面提升、页面拆分和脏页管理策略。&lt;/p&gt;
-&lt;p&gt;本文主要介绍论文的核心设计，并讨论其与现代 Linux THP 和 xv6 的联系。&lt;/p&gt;
-&lt;h1 id=&#34;二为什么需要-superpages&#34;&gt;二、为什么需要 Superpages？&lt;/h1&gt;
-&lt;h2 id=&#34;21-tlb-与地址转换&#34;&gt;2.1 TLB 与地址转换&lt;/h2&gt;
-&lt;p&gt;虚拟内存系统通过页表（Page Table）将虚拟地址转换为物理地址。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>LKD阅读笔记-第二章-获取内核</title>
-      <link>http://localhost:1313/posts/lkd02/</link>
-      <pubDate>Tue, 03 Nov 2026 22:11:04 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkd02/</guid>
-      <description>&lt;blockquote&gt;
-&lt;p&gt;参考书籍：Robert Love, &lt;em&gt;Linux Kernel Development&lt;/em&gt;, Third Edition, Chapter 2: Getting Started with the Kernel。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;1-本章概览&#34;&gt;1. 本章概览&lt;/h2&gt;
-&lt;p&gt;第一章介绍了 Linux 内核的历史、定位和整体设计，而第二章开始进入实际开发：如何获取内核源码、如何编译和安装内核，以及编写内核代码时需要遵循哪些特殊规则。&lt;/p&gt;
-&lt;p&gt;本章主要回答三个问题：&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;源码从哪里来？&lt;/strong&gt; 如何获取、管理和组织 Linux 内核源码？&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;内核如何构建？&lt;/strong&gt; 如何配置、编译和安装一个 Linux 内核？&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;内核代码有什么特殊之处？&lt;/strong&gt; 为什么内核开发不能完全按照普通 C 程序的方式进行？&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;其中，第三个问题尤其重要。Linux 内核虽然主要使用 C 语言编写，但它并不是一个普通的 C 应用程序。它运行在特权环境中，直接管理硬件和内存，必须处理异步中断、多处理器并发以及严格的资源限制。&lt;/p&gt;
-&lt;hr&gt;
-&lt;h2 id=&#34;2-获取-linux-内核源码&#34;&gt;2. 获取 Linux 内核源码&lt;/h2&gt;
-&lt;p&gt;Linux 内核源码可以从官方网站获取：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;官方网站：https://www.kernel.org/&lt;/li&gt;
-&lt;li&gt;官方 Git 仓库：https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;官方提供两种主要获取方式：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Tarball&lt;/strong&gt;：完整源码压缩包。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Git&lt;/strong&gt;：通过版本控制系统获取和管理源码。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h3 id=&#34;21-使用-git&#34;&gt;2.1 使用 Git&lt;/h3&gt;
-&lt;p&gt;Linux 内核使用 Git 进行版本管理。Git 最初由 Linus Torvalds 创建，具有分布式版本控制的特点。&lt;/p&gt;
-&lt;p&gt;相比下载压缩包，使用 Git 更适合长期阅读、修改和研究内核源码。&lt;/p&gt;
-&lt;p&gt;获取 Linus 主线仓库：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;nb&#34;&gt;cd&lt;/span&gt; linux
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;查看当前版本：&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>LKD阅读笔记-第一章-内核简介</title>
-      <link>http://localhost:1313/posts/lkd01/</link>
-      <pubDate>Tue, 03 Nov 2026 21:20:56 +0800</pubDate>
-      <guid>http://localhost:1313/posts/lkd01/</guid>
-      <description>&lt;blockquote&gt;
-&lt;p&gt;参考书籍：Robert Love, &lt;em&gt;Linux Kernel Development&lt;/em&gt;, 3rd Edition, Chapter 1: Introduction to the Linux Kernel&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;1-本章概览&#34;&gt;1. 本章概览&lt;/h2&gt;
-&lt;p&gt;第一章主要介绍 Linux 内核的历史背景、基本概念、设计特点以及开发社区。&lt;/p&gt;
-&lt;p&gt;本章并不会深入某个具体的内核子系统，而是先回答几个基础问题：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;Unix 是如何诞生的？Linux 与 Unix 有什么关系？&lt;/li&gt;
-&lt;li&gt;Linux 是什么？Linux 内核与 Linux 操作系统有什么区别？&lt;/li&gt;
-&lt;li&gt;内核究竟负责什么工作？&lt;/li&gt;
-&lt;li&gt;Linux 内核与传统 Unix 内核相比，有哪些设计特点？&lt;/li&gt;
-&lt;li&gt;Linux 内核如何进行版本发布和协作开发？&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;理解这些背景，有助于我们在后续阅读 Linux 源码时建立整体认识。&lt;/p&gt;
-&lt;h2 id=&#34;2-unix-的历史&#34;&gt;2. Unix 的历史&lt;/h2&gt;
-&lt;h3 id=&#34;21-unix-的诞生&#34;&gt;2.1 Unix 的诞生&lt;/h3&gt;
-&lt;p&gt;Unix 最初诞生于 1969 年的贝尔实验室（Bell Labs），主要开发者是 Ken Thompson 和 Dennis Ritchie。&lt;/p&gt;
-&lt;p&gt;Unix 的出现与一个更早的操作系统项目有关：Multics。&lt;/p&gt;
-&lt;p&gt;Multics 是一个由多个研究机构共同参与的大型操作系统项目，目标是构建一个支持多用户、多任务的计算环境。但由于项目过于复杂，开发进展缓慢，最终贝尔实验室退出了该项目。&lt;/p&gt;
-&lt;p&gt;Ken Thompson 等人希望拥有一个更加简单、实用的交互式操作系统，于是开始在一台 PDP-7 计算机上实现新的操作系统。这项工作逐渐演变成 Unix。&lt;/p&gt;
-&lt;p&gt;Unix 发展过程中有几个重要节点：&lt;/p&gt;
-&lt;table&gt;
-	&lt;thead&gt;
-			&lt;tr&gt;
-					&lt;th&gt;时间&lt;/th&gt;
-					&lt;th&gt;事件&lt;/th&gt;
-			&lt;/tr&gt;
-	&lt;/thead&gt;
-	&lt;tbody&gt;
-			&lt;tr&gt;
-					&lt;td&gt;1969&lt;/td&gt;
-					&lt;td&gt;Unix 在贝尔实验室诞生&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;1971&lt;/td&gt;
-					&lt;td&gt;Unix 被移植到 PDP-11&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;1973&lt;/td&gt;
-					&lt;td&gt;Unix 使用 C 语言重新实现&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;1977&lt;/td&gt;
-					&lt;td&gt;Unix System III 发布&lt;/td&gt;
-			&lt;/tr&gt;
-			&lt;tr&gt;
-					&lt;td&gt;1982&lt;/td&gt;
-					&lt;td&gt;AT&amp;amp;T 发布 Unix System V&lt;/td&gt;
-			&lt;/tr&gt;
-	&lt;/tbody&gt;
-&lt;/table&gt;
-&lt;p&gt;其中，1973 年是 Unix 历史上非常重要的一个节点：Unix 从汇编语言实现转向 C 语言实现。&lt;/p&gt;</description>
     </item>
     <item>
       <title>MIT6.1810: Lab5 COW</title>
@@ -1237,33 +527,6 @@
 &lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;pgaccess_test starting
 &lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;pgtbltest: pgaccess_test failed: incorrect access bits set, &lt;span class=&#34;nv&#34;&gt;pid&lt;/span&gt;&lt;span class=&#34;o&#34;&gt;=&lt;/span&gt;&lt;span class=&#34;m&#34;&gt;3&lt;/span&gt;
 &lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;这个页表和用户进程的地址空间正好能对应上：&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>埃拉托色尼筛法（Sieve of Eratosthenes）</title>
-      <link>http://localhost:1313/posts/sieve/</link>
-      <pubDate>Mon, 26 Oct 2026 17:25:46 +0800</pubDate>
-      <guid>http://localhost:1313/posts/sieve/</guid>
-      <description>&lt;h1 id=&#34;一原理&#34;&gt;一、原理&lt;/h1&gt;
-&lt;p&gt;埃拉托色尼筛法是一种古老而高效的求素数算法，由古希腊数学家埃拉托色尼（Eratosthenes，约公元前276—前194年）提出。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;核心思想&lt;/strong&gt;：&lt;strong&gt;素数的倍数一定不是素数&lt;/strong&gt;。因此，从最小的素数 2 开始，把它的所有倍数&amp;quot;筛掉&amp;quot;（标记为合数），然后找到下一个未被筛掉的数（它一定是素数），再筛掉它的倍数……如此反复，最后剩下的就是素数。&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;算法步骤&lt;/strong&gt;：以求 n = 30 以内的素数为例&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;列出 2 到 n 的所有整数。&lt;/li&gt;
-&lt;li&gt;从 2 开始，2 是素数，划掉所有 2 的倍数（4, 6, 8, …, 30）。&lt;/li&gt;
-&lt;li&gt;找到下一个未划掉的数 3，它是素数，划掉所有 3 的倍数（6, 9, 12, …, 30）。&lt;/li&gt;
-&lt;li&gt;下一个未划掉的数是 5，划掉 5 的倍数（10, 15, 20, 25, 30）。&lt;/li&gt;
-&lt;li&gt;下一个是 7，划掉 7 的倍数（14, 21, 28）。&lt;/li&gt;
-&lt;li&gt;下一个是 11，但 11² = 121 &amp;gt; 30，停止（见下方优化说明）。&lt;/li&gt;
-&lt;li&gt;剩下未被划掉的数即为素数：2, 3, 5, 7, 11, 13, 17, 19, 23, 29。&lt;/li&gt;
-&lt;/ol&gt;
-&lt;p&gt;&lt;strong&gt;进一步优化&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;只需筛到 √n：若 &lt;code&gt;i * i &amp;gt; n&lt;/code&gt;，则 i 之后的合数必然已被更小的素数筛掉，无需继续。&lt;/li&gt;
-&lt;li&gt;从 &lt;code&gt;i²&lt;/code&gt; 开始筛：筛素数 i 的倍数时，可以从 &lt;code&gt;i*i&lt;/code&gt; 开始，因为小于 &lt;code&gt;i*i&lt;/code&gt; 的 i 的倍数（如 i&lt;em&gt;2, i&lt;/em&gt;3, …）已经被比 i 小的素数筛掉了。&lt;/li&gt;
-&lt;li&gt;只处理奇数（可选）：除 2 以外，偶数都不是素数，可以只对奇数进行筛选，节省一半空间和时间。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h1 id=&#34;二实现&#34;&gt;二、实现&lt;/h1&gt;
-&lt;p&gt;Python实现：&lt;/p&gt;</description>
     </item>
     <item>
       <title>再探xv6: 并发篇</title>
@@ -1714,20 +977,6 @@
 &lt;p&gt;思路：自底向上DFS遍历二叉树，先求出左右子树的最大高度，用两者之和（直径）更新ans，最后返回当前子树的最大高度，即左右子树高度较大者 + 1。&lt;/p&gt;</description>
     </item>
     <item>
-      <title>Unix/Linux 进程间通信</title>
-      <link>http://localhost:1313/posts/unix-linux-ipc/</link>
-      <pubDate>Thu, 22 Oct 2026 15:33:34 +0800</pubDate>
-      <guid>http://localhost:1313/posts/unix-linux-ipc/</guid>
-      <description>深入理解 Unix/Linux 进程间通信机制，涵盖文件描述符、fork、管道、socketpair、Unix Domain Socket、TCP/UDP Socket、数据传输语义、错误处理与实战示例。</description>
-    </item>
-    <item>
-      <title>[翻译]BSD Socket编程入门</title>
-      <link>http://localhost:1313/posts/unix-socket/</link>
-      <pubDate>Thu, 22 Oct 2026 15:27:57 +0800</pubDate>
-      <guid>http://localhost:1313/posts/unix-socket/</guid>
-      <description>从零理解 BSD Socket API，掌握 TCP 客户端与服务端的工作流程、数据读写、连接关闭和网络字节序。</description>
-    </item>
-    <item>
       <title>一生一芯-E3阶段笔记</title>
       <link>http://localhost:1313/posts/ysyx-e3/</link>
       <pubDate>Tue, 20 Oct 2026 22:46:13 +0800</pubDate>
@@ -1828,25 +1077,6 @@
 &lt;p&gt;编程和调试是一回事，&lt;strong&gt;编程的过程就是逐步调试直到获得期望的结果为止&lt;/strong&gt;。你应该总是从一个能正确运行的小规模程序开始，每做一步小的改动就立刻进行调试，这样的好处是总有一个正确的程序做参考：如果正确就继续编程，如果不正确，那么一定是刚才的小改动出了问题。&lt;/p&gt;
 &lt;blockquote&gt;
 &lt;p&gt;例如，&lt;strong&gt;Linux操作系统包含了成千上万行代码，但它也不是一开始就规划好了内存管理、设备管理、文件系统、网络等等大的模块，一开始它仅仅是Linus Torvalds用来琢磨Intel 80386芯片而写的小程序&lt;/strong&gt;。据Larry Greenfield 说，“Linus的早期工程之一是编写一个交替打印AAAA和BBBB的程序，这玩意儿后来进化成了Linux。”（引自The Linux User&amp;rsquo;s Guide Beta1版）在后面的章节中会给出更多关于调试和编程实践的建议。&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>[转载]从硅片到智能：Jim Keller谈AI算力的未来</title>
-      <link>http://localhost:1313/posts/jim-keller-future-ai-compute/</link>
-      <pubDate>Mon, 19 Oct 2026 23:09:45 +0800</pubDate>
-      <guid>http://localhost:1313/posts/jim-keller-future-ai-compute/</guid>
-      <description>&lt;blockquote&gt;
-&lt;p&gt;本文是对 Harvard Data Science Review 访谈文章 &lt;em&gt;From Silicon to Intelligence: The Future of AI Compute&lt;/em&gt; 的中文阅读笔记与主题整理，并非逐字翻译。访谈嘉宾为芯片架构师、Tenstorrent CEO Jim Keller，访谈者为 Francesca Dominici 和 Harry Archerman。&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;原文：&lt;/strong&gt; &lt;a href=&#34;https://hdsr.mitpress.mit.edu/pub/n7la10vt/release/4&#34;&gt;From Silicon to Intelligence: The Future of AI Compute&lt;/a&gt;&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;作者：&lt;/strong&gt; Jim Keller、Francesca Dominici、Harry Archerman&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;刊物：&lt;/strong&gt; Harvard Data Science Review，Issue 8.2，Spring 2026&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;发表日期：&lt;/strong&gt; 2026 年 7 月 9 日&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;许可：&lt;/strong&gt; Creative Commons Attribution 4.0 International（CC BY 4.0）&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;本文为基于原文的归纳与改编，原文著作权及许可信息以原文页面为准。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;一为什么值得读这篇访谈&#34;&gt;一、为什么值得读这篇访谈？&lt;/h2&gt;
-&lt;p&gt;Jim Keller 是现代处理器设计领域具有代表性的工程师之一。他的职业经历横跨多个计算范式：从 DEC 的计算机系统，到 Apple 的移动处理器、AMD 的 Zen 架构、Tesla 的自动驾驶芯片，再到 Tenstorrent 的 AI 计算与 RISC-V 处理器。&lt;/p&gt;</description>
     </item>
     <item>
       <title>[转载]Linux内核代码风格：官方规范与实践指南</title>
@@ -2374,143 +1604,6 @@
 &lt;p&gt;题目要求：判断两棵树上对应节点的值是否完全相同&lt;/p&gt;</description>
     </item>
     <item>
-      <title>UCLA Computer Architecture Lec2&amp;Lec3</title>
-      <link>http://localhost:1313/posts/ucla-ca-02/</link>
-      <pubDate>Thu, 15 Oct 2026 20:55:46 +0800</pubDate>
-      <guid>http://localhost:1313/posts/ucla-ca-02/</guid>
-      <description>&lt;h1 id=&#34;1-main-objective-of-architecting-a-computer&#34;&gt;1. Main objective of architecting a computer&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;关键目标：Make efficient computer.&lt;/strong&gt;&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;&lt;strong&gt;何谓高效？&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;🌟性能（Performance）&lt;/strong&gt;&lt;/li&gt;
-&lt;li&gt;低能耗（Power Consumption）&lt;/li&gt;
-&lt;li&gt;成本（Cost）&lt;/li&gt;
-&lt;li&gt;可靠&amp;amp;安全（Reliable &amp;amp; Secure）&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h1 id=&#34;2-处理器的发展&#34;&gt;2. 处理器的发展&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;注：这部分内容来自我过去的笔记。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;21-过去&#34;&gt;2.1 过去&lt;/h2&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;摩尔定律:&lt;/strong&gt; 集成电路上的晶体管数目大约每两年翻一番，而成本几乎不增加。虽名为“定律”，描述的却是一种经验关系，而非科学定律。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;下图的横轴为年份，纵轴为微处理器中即成的晶体管数量，可以看到从1970年代开始到当下一直呈现出线性增长的趋势。&lt;/p&gt;
-&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im7.png&#34;&gt;&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;Dennard Scaling（登纳德缩放比例定律）：&lt;/strong&gt;
-当晶体管的尺寸（长宽高）每年缩小约 &lt;strong&gt;30%&lt;/strong&gt;（即工艺节点推进一代）时，只要&lt;strong&gt;电压&lt;/strong&gt;和&lt;strong&gt;电流&lt;/strong&gt;也等比例地降低，芯片的&lt;strong&gt;功率密度（每平方毫米的功耗）将保持不变&lt;/strong&gt;。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;Dennard Scaling定律量化了随着晶体管尺寸的缩小，其所需加上的电压和电流是多少。&lt;/p&gt;
-&lt;p&gt;该定律揭示了：随着晶体管尺寸的缩小，所需的电压和电流也等比例降低，由功率计算公式：P = IV，&lt;strong&gt;只要晶体管尺寸能够持续缩小，即使在单位面积上放入更多的晶体管，功耗也不会增加，因而无需考虑散热等问题。&lt;/strong&gt;&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;Insight&lt;/strong&gt;：根据摩尔定律和德纳德缩放定律，处理器每年都会更快、更便宜、能耗更低。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;22-现在和未来&#34;&gt;2.2 现在和未来&lt;/h2&gt;
-&lt;blockquote&gt;
-&lt;p&gt;晶体管本该像完美的开关，但尺寸太小后，即使处于“关断”状态，电子也会像漏水一样穿过去，产生静态功耗。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;等到了2005年左右，继续缩小晶体管的尺寸会导致&lt;strong&gt;静态功耗（static power leakage）&lt;/strong&gt; 剧增。Dennard Scaling定律失效，无法继续降低电压，进而导致频率无法继续提高（功耗太大，发热无法解决）。&lt;/p&gt;
-&lt;p&gt;随着Dennard Scaling定律的失效，处理器行业发生了急转弯：&lt;strong&gt;既然单个核心不能再快了，那就用多出来的晶体管，塞进更多的核心。&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;程序性能的进一步提升要依赖于多核处理器、专用并行芯片和&lt;strong&gt;并行化的程序&lt;/strong&gt;。&lt;/p&gt;
-&lt;p&gt;Amdahl’s Law给出了程序性能提高的上限取决于该程序并行部分的比例（因为单核性能难以继续提高）。&lt;/p&gt;
-&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im6.png&#34;&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;未来处理器发展的趋势如下：&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;晶体管数量仍在不断增加&lt;/li&gt;
-&lt;li&gt;时钟频率难以继续提高&lt;/li&gt;
-&lt;li&gt;处理器Core的数量不断增加&lt;/li&gt;
-&lt;li&gt;结果：并行程序的性能随之增加，但串行程序的性能几乎不变&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im8.png&#34;&gt;&lt;/p&gt;
-&lt;p&gt;但是现在继续增多处理器核心的策略也遇到了瓶颈，见这篇文章：https://www.bohrium.com/sciencepedia/feynman/keyword/dark_silicon&lt;/p&gt;
-&lt;p&gt;总结：&lt;/p&gt;
-&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im9.png&#34;&gt;&lt;/p&gt;
-&lt;h1 id=&#34;3-冯诺依曼机与risc-v&#34;&gt;3. 冯诺依曼机与RISC-V&lt;/h1&gt;
-&lt;blockquote&gt;
-&lt;p&gt;这部分内容介绍了冯诺依曼机的特点（存储程序）、RISCV处理器与CISC处理器的区别、RISC-V处理器（寄存器、指令）。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;31-冯诺依曼机&#34;&gt;3.1 冯诺依曼机&lt;/h2&gt;
-&lt;p&gt;&lt;strong&gt;冯诺依曼提出了一个重要观念：存储程序计算机。&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;将内存视为一个按字节编址的数组&lt;/li&gt;
-&lt;li&gt;将程序（指令）与数据一起存储在内存中&lt;/li&gt;
-&lt;li&gt;然后让计算机自动地取指-执行。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;冯诺依曼机的五大部件：&lt;/strong&gt;&lt;/p&gt;</description>
-    </item>
-    <item>
-      <title>UCLA Computer Architecture Lec1</title>
-      <link>http://localhost:1313/posts/ucla-ca-01/</link>
-      <pubDate>Thu, 15 Oct 2026 15:53:21 +0800</pubDate>
-      <guid>http://localhost:1313/posts/ucla-ca-01/</guid>
-      <description>&lt;p&gt;最近在尝试自己实现一个RISC-V处理器，在实现的过程中遇到了一些问题，不得其解。&lt;/p&gt;
-&lt;p&gt;遂找到了这门UCLA的计算机体系结构课，该课程正好是以RISC-V作为目标来讲解的，并且包含完整的Lectures、Slides、Homework和Programming Assignment。&lt;/p&gt;
-&lt;h1 id=&#34;1-课程介绍&#34;&gt;1. 课程介绍&lt;/h1&gt;
-&lt;p&gt;课程网址：&lt;a href=&#34;https://ssysarch.ee.ucla.edu/courses/F25/index.html&#34;&gt;Computer Systems Architecture Fall 2025&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;课程介绍：&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;本课程旨在学习&lt;strong&gt;现代微处理器&lt;/strong&gt;的基础知识及其与&lt;strong&gt;其他单元&lt;/strong&gt;的交互，例如&lt;strong&gt;存储层次结构&lt;/strong&gt;、&lt;strong&gt;GPU&lt;/strong&gt;和&lt;strong&gt;I/O&lt;/strong&gt;。在高层面上，计算机体系结构是&lt;strong&gt;选择和互连硬件组件&lt;/strong&gt;以创建满足功能、性能和成本目标的计算机的&lt;strong&gt;科学与工程&lt;/strong&gt;。更具体地说，在本课程中，你将学习架构计算机的基本原理和技术，包括&lt;strong&gt;设计指令集体系结构（ISA）&lt;/strong&gt;、&lt;strong&gt;流水线&lt;/strong&gt;和&lt;strong&gt;指令级并行&lt;/strong&gt;。
-&lt;strong&gt;你将通过使用C/C++为一个简单的RISC ISA设计和实现一个多级流水线超标量处理器&lt;/strong&gt;，来更详细地学习这些主题。此外，你将学习现代处理器设计中使用的各种体系结构技术，包括&lt;strong&gt;超标量设计&lt;/strong&gt;、&lt;strong&gt;乱序执行&lt;/strong&gt;、&lt;strong&gt;GPU体系结构&lt;/strong&gt;和&lt;strong&gt;缓存层次结构&lt;/strong&gt;。&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h1 id=&#34;2-why-this-course&#34;&gt;2. Why this course？&lt;/h1&gt;
-&lt;p&gt;&lt;strong&gt;两点重要原因:&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;所有计算机科学家和工程师都需要知道：软件与底层硬件是如何交互的？&lt;/li&gt;
-&lt;li&gt;系统设计非常非常非常重要！&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;思考下面这两个问题？&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;为什么机器学习的能力越来越强？&lt;/li&gt;
-&lt;li&gt;为什么20年无法发明GPT？
-&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im1.png&#34;&gt;&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;这张图中的三个要素解释了这一点:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;算力：并行计算硬件的发展为机器学习计算提供了“动力”&lt;/strong&gt;&lt;/li&gt;
-&lt;li&gt;大数据：移动互联网/物联网的发展带来了海量数据&lt;/li&gt;
-&lt;li&gt;算法：深度学习算法的创新和发展&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;其中，正是计算硬件的性能提高，使得海量数据与算法创新能够真正地落地。&lt;/p&gt;
-&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im2.png&#34;&gt;&lt;/p&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;Neural Scaling Law&lt;/strong&gt;：&lt;strong&gt;Larger the model → better the performance&lt;/strong&gt;.&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;p&gt;这条定律表达的是模型越大，能力越强。&lt;/p&gt;
-&lt;p&gt;那么大模型的主要需求是什么？&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;更快的算力&lt;/li&gt;
-&lt;li&gt;更大的内存&lt;/li&gt;
-&lt;/ul&gt;
-&lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;关键问题：How did we make hardware better?&lt;/strong&gt;&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;ul&gt;
-&lt;li&gt;更多晶体管：往芯片中塞入更多的 &lt;strong&gt;transistor&lt;/strong&gt;（晶体管）&lt;/li&gt;
-&lt;li&gt;支持更多的特性：包括流水线、乱序执行、缓存等&lt;/li&gt;
-&lt;li&gt;硬件专门化：为常用任务设计专门等硬件，例如矩阵运算&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h1 id=&#34;3-course-workload&#34;&gt;3. Course Workload&lt;/h1&gt;
-&lt;p&gt;这门课将关注RISC-V ISA，包括&lt;strong&gt;RISC-V标准&lt;/strong&gt;、&lt;strong&gt;微架构（实现）&lt;/strong&gt;、&lt;strong&gt;实现策略（流水线、预测、并行）&lt;/strong&gt;、&lt;strong&gt;存储的设计（缓存和主存）&lt;/strong&gt;、&lt;strong&gt;多核设计（一致性）&lt;/strong&gt;。
-&lt;img loading=&#34;lazy&#34; src=&#34;http://localhost:1313/images/posts/ucla-ca/im4.png&#34;&gt;&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;课程材料包括：&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;Lectures，视频+slides&lt;/li&gt;
-&lt;li&gt;Homewokrs，5个书面作业&lt;/li&gt;
-&lt;li&gt;Projects，3个编程作业
-&lt;ul&gt;
-&lt;li&gt;CA1：使用C/C++实现一个模拟器，模拟支持13条指令的单周期RISC-V处理器&lt;/li&gt;
-&lt;li&gt;CA2：设计一个branch predictor&lt;/li&gt;
-&lt;li&gt;CA3：设计并实现一个模拟器，模拟支持out-of-order (OoO) 的超标量处理器&lt;/li&gt;
-&lt;/ul&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h1 id=&#34;4-软件工程已死&#34;&gt;4. 软件工程已死？&lt;/h1&gt;
-&lt;p&gt;大模型和Agent的发展，使得软件开发的工作岗位正在逐渐减少。&lt;/p&gt;</description>
-    </item>
-    <item>
       <title>Leetecode 二叉树(一)</title>
       <link>http://localhost:1313/posts/leetecode-tree01/</link>
       <pubDate>Wed, 14 Oct 2026 22:02:01 +0800</pubDate>
@@ -2601,47 +1694,6 @@
 &lt;p&gt;&lt;strong&gt;法一：DFS&lt;/strong&gt;&lt;/p&gt;</description>
     </item>
     <item>
-      <title>如何快速构建一个静态博客?</title>
-      <link>http://localhost:1313/posts/hello-world/</link>
-      <pubDate>Wed, 14 Oct 2026 11:44:43 +0800</pubDate>
-      <guid>http://localhost:1313/posts/hello-world/</guid>
-      <description>&lt;blockquote&gt;
-&lt;p&gt;关键问题：如何快速、省心地搭建一个静态博客？&lt;/p&gt;
-&lt;/blockquote&gt;
-&lt;h2 id=&#34;1-为什么写博客&#34;&gt;1. 为什么写博客？&lt;/h2&gt;
-&lt;p&gt;写技术博客最重要的意义，不只是记录自己学过什么，而是将知识转化为能够被验证、复用和分享的成果。&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;检验理解程度。&lt;/strong&gt; 能够把一个技术问题讲清楚，往往意味着自己已经建立了较为完整的知识体系。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;建立个人知识库。&lt;/strong&gt; 将零散的学习笔记整理成结构化、可持续积累的技术资料。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;推动实践。&lt;/strong&gt; 通过总结项目中的问题与解决方案，促使自己真正动手实现，而不是停留在理论层面。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;促进知识共享。&lt;/strong&gt; 让自己的思考和实践成果能够被他人阅读、检验和复用。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;展示技术能力。&lt;/strong&gt; 一篇有深度的技术文章，往往比简单罗列技术栈更能体现一个人的理解与实践能力。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h2 id=&#34;2-快速搭建一个静态博客&#34;&gt;2. 快速搭建一个静态博客&lt;/h2&gt;
-&lt;h3 id=&#34;21-方案选择&#34;&gt;2.1 方案选择&lt;/h3&gt;
-&lt;p&gt;搭建静态博客有很多种方案。本文介绍的是 &lt;strong&gt;Hugo + GitHub Pages&lt;/strong&gt;，它们分别负责网站生成和静态页面托管。&lt;/p&gt;
-&lt;p&gt;这套方案具有以下特点：&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;轻量易维护：&lt;/strong&gt; 不需要数据库、后端服务或复杂的运行环境。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;写作体验简单：&lt;/strong&gt; 使用 Markdown 编写文章，无须手动编写 HTML。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;构建速度快：&lt;/strong&gt; Hugo 可以将 Markdown、主题模板和配置文件生成静态 HTML 页面。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;部署成本低：&lt;/strong&gt; GitHub Pages 可以免费托管符合条件的公开静态网站。&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;便于版本管理：&lt;/strong&gt; 文章、配置和代码都可以通过 Git 管理。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;整体工作流如下：&lt;/p&gt;
-&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;编写 Markdown
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;Hugo 构建静态网站
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;GitHub Actions 自动部署
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
-&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;GitHub Pages 发布网站
-&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;完成初始化后，日常写作只需要编辑 Markdown 文件并推送到 GitHub，剩余的构建与部署工作就可以交给 GitHub Actions 自动完成。&lt;/p&gt;
-&lt;h3 id=&#34;22-创建博客&#34;&gt;2.2 创建博客&lt;/h3&gt;
-&lt;h4 id=&#34;第一步安装-hugo&#34;&gt;第一步：安装 Hugo&lt;/h4&gt;
-&lt;p&gt;Hugo 是一个使用 Go 编写的静态网站生成器。本文以 macOS 为例，使用 Homebrew 安装：&lt;/p&gt;</description>
-    </item>
-    <item>
       <title>Leetcode 链表专题</title>
       <link>http://localhost:1313/posts/leetecode-linkedlist/</link>
       <pubDate>Wed, 14 Oct 2026 11:00:00 +0800</pubDate>
@@ -2694,6 +1746,47 @@
 &lt;/blockquote&gt;
 &lt;blockquote&gt;
 &lt;p&gt;临界点就是极值点（严格大于或小于两侧元素）。&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>如何快速构建一个静态博客?</title>
+      <link>http://localhost:1313/posts/hello-world/</link>
+      <pubDate>Tue, 13 Oct 2026 11:44:43 +0800</pubDate>
+      <guid>http://localhost:1313/posts/hello-world/</guid>
+      <description>&lt;blockquote&gt;
+&lt;p&gt;关键问题：如何快速、省心地搭建一个静态博客？&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2 id=&#34;1-为什么写博客&#34;&gt;1. 为什么写博客？&lt;/h2&gt;
+&lt;p&gt;写技术博客最重要的意义，不只是记录自己学过什么，而是将知识转化为能够被验证、复用和分享的成果。&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;检验理解程度。&lt;/strong&gt; 能够把一个技术问题讲清楚，往往意味着自己已经建立了较为完整的知识体系。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;建立个人知识库。&lt;/strong&gt; 将零散的学习笔记整理成结构化、可持续积累的技术资料。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;推动实践。&lt;/strong&gt; 通过总结项目中的问题与解决方案，促使自己真正动手实现，而不是停留在理论层面。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;促进知识共享。&lt;/strong&gt; 让自己的思考和实践成果能够被他人阅读、检验和复用。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;展示技术能力。&lt;/strong&gt; 一篇有深度的技术文章，往往比简单罗列技术栈更能体现一个人的理解与实践能力。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2 id=&#34;2-快速搭建一个静态博客&#34;&gt;2. 快速搭建一个静态博客&lt;/h2&gt;
+&lt;h3 id=&#34;21-方案选择&#34;&gt;2.1 方案选择&lt;/h3&gt;
+&lt;p&gt;搭建静态博客有很多种方案。本文介绍的是 &lt;strong&gt;Hugo + GitHub Pages&lt;/strong&gt;，它们分别负责网站生成和静态页面托管。&lt;/p&gt;
+&lt;p&gt;这套方案具有以下特点：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;轻量易维护：&lt;/strong&gt; 不需要数据库、后端服务或复杂的运行环境。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;写作体验简单：&lt;/strong&gt; 使用 Markdown 编写文章，无须手动编写 HTML。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;构建速度快：&lt;/strong&gt; Hugo 可以将 Markdown、主题模板和配置文件生成静态 HTML 页面。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;部署成本低：&lt;/strong&gt; GitHub Pages 可以免费托管符合条件的公开静态网站。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;便于版本管理：&lt;/strong&gt; 文章、配置和代码都可以通过 Git 管理。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;整体工作流如下：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;编写 Markdown
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;Hugo 构建静态网站
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;GitHub Actions 自动部署
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;      ↓
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;GitHub Pages 发布网站
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;完成初始化后，日常写作只需要编辑 Markdown 文件并推送到 GitHub，剩余的构建与部署工作就可以交给 GitHub Actions 自动完成。&lt;/p&gt;
+&lt;h3 id=&#34;22-创建博客&#34;&gt;2.2 创建博客&lt;/h3&gt;
+&lt;h4 id=&#34;第一步安装-hugo&#34;&gt;第一步：安装 Hugo&lt;/h4&gt;
+&lt;p&gt;Hugo 是一个使用 Go 编写的静态网站生成器。本文以 macOS 为例，使用 Homebrew 安装：&lt;/p&gt;</description>
     </item>
   </channel>
 </rss>

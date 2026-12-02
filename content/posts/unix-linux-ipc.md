@@ -1,7 +1,7 @@
 ---
 title: "Unix/Linux 进程间通信"
 date: '2026-10-22T15:33:34+08:00'
-draft: false
+draft: true
 tags: ["C语言", "Linux", "IPC", "Socket", "TCP", "UDP", "操作系统"]
 categories: ["操作系统"]
 description: "深入理解 Unix/Linux 进程间通信机制，涵盖文件描述符、fork、管道、socketpair、Unix Domain Socket、TCP/UDP Socket、数据传输语义、错误处理与实战示例。"
