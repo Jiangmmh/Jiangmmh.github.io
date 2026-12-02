@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto" data-theme="auto">
+
+<head><script src="/livereload.js?mindelay=10&amp;v=2&amp;port=1313&amp;path=livereload" data-no-instant defer></script><meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<meta name="robots" content="index, follow">
+<title>OSCamp-Rust基础5: 异步编程 | Minghan的博客</title>
+<meta name="keywords" content="异步编程, async, Tokio, Future, 并发">
+<meta name="description" content="上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。
+05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清&quot;异步到底在做什么&quot;，代码只保留最能说明问题的片段。
+一、知识地图
+
+	
+			
+					练习
+					理解的核心
+					关键 API
+			
+	
+	
+			
+					01_basic_future
+					Future 是惰性状态机，poll 三态 &#43; Waker
+					Future::poll、Poll、wake_by_ref
+			
+			
+					02_tokio_tasks
+					spawn 立即返回句柄，await 才等待
+					tokio::spawn、JoinHandle
+			
+			
+					03_async_channel
+					channel 关闭 = 所有 sender drop 且缓冲排空
+					mpsc::channel、send/recv
+			
+			
+					04_select_timeout
+					多个 Future 竞速，胜出者返回，其余取消
+					select!、timeout
+			
+	
+
+四个练习的认知链条：
+理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时
+二、async 的心智模型
+1. Future 是惰性的
+async {} 创建的只是一个&quot;惰性&quot;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：
+pub trait Future {
+    type Output;
+    fn poll(self: Pin&lt;&amp;mut Self&gt;, cx: &amp;mut Context&lt;&#39;_&gt;) -&gt; Poll&lt;Self::Output&gt;;
+}
+pub enum Poll&lt;T&gt; { Ready(T), Pending }
+poll 问 Future &ldquo;好了没&rdquo;：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。">
+<meta name="author" content="">
+<link rel="canonical" href="http://localhost:1313/posts/oscamp-rust05/">
+<link crossorigin="anonymous" href="/assets/css/stylesheet.f9490c4bd2e7d3fd9e21909b0bc528878329710db51c69d38b7057b37e889c1d.css" integrity="sha256-&#43;UkMS9Ln0/2eIZCbC8Uoh4MpcQ21HGnTi3BXs36InB0=" rel="preload stylesheet" as="style">
+<link rel="icon" href="http://localhost:1313/favicon.ico">
+<link rel="icon" type="image/png" sizes="16x16" href="http://localhost:1313/favicon-16x16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="http://localhost:1313/favicon-32x32.png">
+<link rel="apple-touch-icon" href="http://localhost:1313/apple-touch-icon.png">
+<link rel="mask-icon" href="http://localhost:1313/safari-pinned-tab.svg">
+<meta name="theme-color" content="#2e2e33">
+<meta name="msapplication-TileColor" content="#2e2e33">
+<link rel="alternate" hreflang="en" href="http://localhost:1313/posts/oscamp-rust05/">
+<noscript>
+    <style>
+        #theme-toggle,
+        .top-link {
+            display: none;
+        }
+
+    </style>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --theme: rgb(29, 30, 32);
+                --entry: rgb(46, 46, 51);
+                --primary: rgb(218, 218, 219);
+                --secondary: rgb(155, 156, 157);
+                --tertiary: rgb(65, 66, 68);
+                --content: rgb(196, 196, 197);
+                --code-block-bg: rgb(46, 46, 51);
+                --code-bg: rgb(55, 56, 62);
+                --border: rgb(51, 51, 51);
+                color-scheme: dark;
+            }
+
+            .list {
+                background: var(--theme);
+            }
+
+            .toc {
+                background: var(--entry);
+            }
+        }
+
+    </style>
+</noscript>
+<script>
+    if (localStorage.getItem("pref-theme") === "dark") {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else if (localStorage.getItem("pref-theme") === "light") {
+       document.querySelector("html").dataset.theme = 'light';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else {
+        document.querySelector("html").dataset.theme = 'light';
+    }
+
+</script>
+<link
+  rel="stylesheet"
+  href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css"
+>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/contrib/auto-render.min.js"></script>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    if (typeof renderMathInElement !== "function") {
+      console.error("KaTeX auto-render 加载失败");
+      return;
+    }
+
+    document.querySelectorAll(".post-content, .book-content").forEach(function (element) {
+      renderMathInElement(element, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  });
+</script>
+
+<meta property="og:url" content="http://localhost:1313/posts/oscamp-rust05/">
+  <meta property="og:site_name" content="Minghan的博客">
+  <meta property="og:title" content="OSCamp-Rust基础5: 异步编程">
+  <meta property="og:description" content="上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。
+05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清&#34;异步到底在做什么&#34;，代码只保留最能说明问题的片段。
+一、知识地图 练习 理解的核心 关键 API 01_basic_future Future 是惰性状态机，poll 三态 &#43; Waker Future::poll、Poll、wake_by_ref 02_tokio_tasks spawn 立即返回句柄，await 才等待 tokio::spawn、JoinHandle 03_async_channel channel 关闭 = 所有 sender drop 且缓冲排空 mpsc::channel、send/recv 04_select_timeout 多个 Future 竞速，胜出者返回，其余取消 select!、timeout 四个练习的认知链条：
+理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时 二、async 的心智模型 1. Future 是惰性的 async {} 创建的只是一个&#34;惰性&#34;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：
+pub trait Future { type Output; fn poll(self: Pin&lt;&amp;mut Self&gt;, cx: &amp;mut Context&lt;&#39;_&gt;) -&gt; Poll&lt;Self::Output&gt;; } pub enum Poll&lt;T&gt; { Ready(T), Pending } poll 问 Future “好了没”：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="article">
+    <meta property="article:section" content="posts">
+    <meta property="article:published_time" content="2026-11-24T21:59:34+08:00">
+    <meta property="article:modified_time" content="2026-11-24T21:59:34+08:00">
+    <meta property="article:tag" content="异步编程">
+    <meta property="article:tag" content="Async">
+    <meta property="article:tag" content="Tokio">
+    <meta property="article:tag" content="Future">
+    <meta property="article:tag" content="并发">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="OSCamp-Rust基础5: 异步编程">
+  <meta name="twitter:description" content="上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。
+05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清&#34;异步到底在做什么&#34;，代码只保留最能说明问题的片段。
+一、知识地图 练习 理解的核心 关键 API 01_basic_future Future 是惰性状态机，poll 三态 &#43; Waker Future::poll、Poll、wake_by_ref 02_tokio_tasks spawn 立即返回句柄，await 才等待 tokio::spawn、JoinHandle 03_async_channel channel 关闭 = 所有 sender drop 且缓冲排空 mpsc::channel、send/recv 04_select_timeout 多个 Future 竞速，胜出者返回，其余取消 select!、timeout 四个练习的认知链条：
+理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时 二、async 的心智模型 1. Future 是惰性的 async {} 创建的只是一个&#34;惰性&#34;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：
+pub trait Future { type Output; fn poll(self: Pin&lt;&amp;mut Self&gt;, cx: &amp;mut Context&lt;&#39;_&gt;) -&gt; Poll&lt;Self::Output&gt;; } pub enum Poll&lt;T&gt; { Ready(T), Pending } poll 问 Future “好了没”：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。">
+
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position":  1 ,
+      "name": "Posts",
+      "item": "http://localhost:1313/posts/"
+    }, 
+    {
+      "@type": "ListItem",
+      "position":  2 ,
+      "name": "OSCamp-Rust基础5: 异步编程",
+      "item": "http://localhost:1313/posts/oscamp-rust05/"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "OSCamp-Rust基础5: 异步编程",
+  "name": "OSCamp-Rust基础5: 异步编程",
+  "description": "上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。\n05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清\u0026quot;异步到底在做什么\u0026quot;，代码只保留最能说明问题的片段。\n一、知识地图 练习 理解的核心 关键 API 01_basic_future Future 是惰性状态机，poll 三态 + Waker Future::poll、Poll、wake_by_ref 02_tokio_tasks spawn 立即返回句柄，await 才等待 tokio::spawn、JoinHandle 03_async_channel channel 关闭 = 所有 sender drop 且缓冲排空 mpsc::channel、send/recv 04_select_timeout 多个 Future 竞速，胜出者返回，其余取消 select!、timeout 四个练习的认知链条：\n理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时 二、async 的心智模型 1. Future 是惰性的 async {} 创建的只是一个\u0026quot;惰性\u0026quot;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：\npub trait Future { type Output; fn poll(self: Pin\u0026lt;\u0026amp;mut Self\u0026gt;, cx: \u0026amp;mut Context\u0026lt;\u0026#39;_\u0026gt;) -\u0026gt; Poll\u0026lt;Self::Output\u0026gt;; } pub enum Poll\u0026lt;T\u0026gt; { Ready(T), Pending } poll 问 Future \u0026ldquo;好了没\u0026rdquo;：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。\n",
+  "keywords": [
+    "异步编程", "async", "Tokio", "Future", "并发"
+  ],
+  "articleBody": "上一章的绿色线程是有栈协程：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。async/await 走的是另一条路——无栈协程：编译器把 async fn 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。\n05_async_programming 目录的四个练习，从手写 Future 一路走到 select! 竞速。本文以理解为主：重点讲清\"异步到底在做什么\"，代码只保留最能说明问题的片段。\n一、知识地图 练习 理解的核心 关键 API 01_basic_future Future 是惰性状态机，poll 三态 + Waker Future::poll、Poll、wake_by_ref 02_tokio_tasks spawn 立即返回句柄，await 才等待 tokio::spawn、JoinHandle 03_async_channel channel 关闭 = 所有 sender drop 且缓冲排空 mpsc::channel、send/recv 04_select_timeout 多个 Future 竞速，胜出者返回，其余取消 select!、timeout 四个练习的认知链条：\n理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时 二、async 的心智模型 1. Future 是惰性的 async {} 创建的只是一个\"惰性\"状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：\npub trait Future { type Output; fn poll(self: Pin\u003c\u0026mut Self\u003e, cx: \u0026mut Context\u003c'_\u003e) -\u003e Poll\u003cSelf::Output\u003e; } pub enum Poll\u003cT\u003e { Ready(T), Pending } poll 问 Future “好了没”：好了返回 Ready(value)，没好返回 Pending。foo.await 展开后就是一个循环——poll foo，Pending 就把当前 task 挂起，被唤醒后再 poll。\n2. Waker：避免忙等的通知机制 如果返回 Pending 后执行器傻傻地反复 poll，就是忙等，浪费 CPU。Waker 解决这个问题：\nFuture 返回 Pending 前，通过 cx.waker() 拿到 waker，注册到事件源（定时器、socket、channel）。 事件就绪时调用 waker.wake()，执行器把 task 重新放进就绪队列。 执行器只在被唤醒后才再次 poll。 执行器 ──poll──▶ Future ──Pending──▶ 挂起 ▲ │ └──── wake 重新排队 ◀──── Waker ◀── 事件就绪 3. 执行器与\"无栈\"的优势 Tokio 就是执行器：维护就绪队列、poll task、处理唤醒、管理定时器和 IO 驱动。#[tokio::test] 做的就是建一个 runtime 来 poll 测试函数。\n无栈的好处在于内存：有栈协程每个任务要预留几 KB 到几 MB 的栈，无栈协程的状态机大小由编译器精确计算，通常只有几十到几百字节。这是 async 能支撑海量并发的根本原因。\n4. 并发不等于并行 并发（concurrent）：多个任务在重叠的时间段推进，不一定同时执行。单线程交替 poll 就是并发。 并行（parallel）：真正同时执行，需要多线程。 Tokio 多线程 runtime 下任务可以在不同线程并行；但即使单线程，异步 sleep 也能让多个任务并发推进——因为等待时线程不阻塞。\n三、练习一：手写 Future 的理解要点 CountDown：用状态推进的迷你状态机 fn poll(self: Pin\u003c\u0026mut Self\u003e, cx: \u0026mut Context\u003c'_\u003e) -\u003e Poll\u003c\u0026'static str\u003e { let this = self.get_mut(); if this.count == 0 { Poll::Ready(\"liftoff!\") } else { this.count -= 1; cx.waker().wake_by_ref(); // \"请再 poll 我一次\" Poll::Pending } } 两个理解点：\nget_mut()：poll 收到 Pin\u003c\u0026mut Self\u003e。CountDown 没有自引用字段，是 Unpin 的，所以能安全拿到 \u0026mut。 wake_by_ref()：这个 Future 没有真实事件源，只能立即自唤醒告诉执行器\"再 poll 我\"。new(3) 会被 poll 4 次——前三次 count 递减返回 Pending，第四次看到 0 返回 Ready。 YieldOnce：最小状态机 一个 bool 字段记录是否让出过：第一次设 true、唤醒、返回 Pending；第二次返回 Ready。它就是 tokio::task::yield_now() 的最小原型——让出一次，然后完成。\n教学边界：这两个 Future 都立即自唤醒，等价于忙等的简化版。真实 Future 应在事件真正就绪时才 wake，否则浪费 CPU。\n四、练习二：Tokio 任务的理解要点 1. spawn 立即返回，await 才等待 tokio::spawn(async move { ... }) 把 Future 交给 runtime 后立即返回 JoinHandle，不等待完成。handle.await 才等待并取出结果（返回 Result）。\nspawn 要求 Future 是 'static + Send——因为它可能被调度到别的线程，生命周期不受调用者约束。这是 async move 里 move 不能省的原因：循环变量 i 必须被移进任务，否则借用活不到 'static。\n2. 顺序性由收集端保证 concurrent_squares 要求结果按 0..n 顺序，但任务完成顺序不定。诀窍：按 spawn 的顺序收集 handle，再逐个 await。虽然任务乱序完成，但结果压入 Vec 的顺序由遍历 handle 的顺序决定。\n这是异步编程的常用技巧——不要试图让并发任务按顺序完成，让收集端按顺序取结果。\n3. 异步 sleep 为什么能并发 tokio::time::sleep 是异步的：注册定时器后返回 Pending，挂起任务，线程立刻去 poll 别的任务。5 个 100ms 的任务总耗时约 100ms，而不是 500ms。\n反之，std::thread::sleep 会阻塞 worker 线程，导致真正的串行——这是这类练习最经典的失败原因。测试断言 elapsed \u003c 400ms，就是在验证任务确实并发。\n4. 一个致命的顺序错误 把 await 放进 spawn 循环里：\nfor i in 0..n { handles.push(tokio::spawn(...)); handle.await; // 错：spawn 一个就等一个，退化成串行 } 正确做法是先收集全部 handle，再统一 await。\n五、练习三：异步 Channel 的理解要点 1. mpsc 是什么 mpsc::channel(cap) 返回 (Sender, Receiver)。Sender 可以 clone 出多个（多生产者），Receiver 不能 clone（单消费者）。send/recv 都是 async——缓冲区满/空时挂起而非阻塞线程。\n2. 关闭条件是这题的命门 recv() 返回 None 当且仅当：\n所有 sender（含原始 tx 和每个 clone）都已 drop 且 缓冲区已排空 注意\"所有\"包括原始 tx。哪怕你只 clone 了一个 sender 交给任务，原始 tx 还活着，channel 就永远不关，消费者的 while let Some 会永远等下去。这就是 fan_in 特别强调 drop(tx) 的原因，也是最常见的异步死锁。\n理解 channel 的关键在于把所有权和生命周期联系起来：谁持有 sender，谁就握着\"我还会发消息\"的承诺；放下 sender 就是声明\"我发完了\"。\n3. 容量与顺序 容量设成 items.len().max(1) 保证生产者能一次性塞入所有 item 而不阻塞；.max(1) 处理空输入（channel(0) 会 panic）。channel 是 FIFO，所以 producer_consumer 的结果天然等于原输入顺序。\nfan_in 里多个生产者并发发送，到达顺序不定，测试期望按 producer 0/1/2 排列，所以消费者收到后必须 sort()。\n六、练习四：select 与超时的理解要点 1. select! 的竞速与取消 select! 同时 poll 多个分支的 Future：谁先 Ready，就执行谁的分支体，返回值绑定到你写的变量上。其余未完成的分支被 drop（取消），后面的代码永远不执行。\n这就是 sleep(200ms) 输给 sleep(10ms) 后不会继续计时的原因。多个分支同时 Ready 时 select! 随机挑一个（公平性），不保证书写顺序。\n2. 超时的本质就是赛跑 tokio::time::timeout(d, future) 返回 Result——future 在时限内完成是 Ok，超时是 Err。用 .ok() 转成题目要的 Option 即可。\n它的内部就是让 future 和一个 sleep(d) 竞速。用 select! 手写等价逻辑能看清本质：\ntokio::select! { result = future =\u003e Some(result), // future 赢 _ = sleep(Duration::from_millis(timeout_ms)) =\u003e None, // 定时器赢 } 3. 取消安全（cancellation safety） select! 会 drop 失败分支的 Future，中断在任意 poll 点。对 sleep、纯计算、立即返回的 async {} 都无害（无副作用、状态可丢）；但对\"执行了一半的 IO\"可能有问题，比如写了一半的消息。这是生产代码用 select! 必须想一想的边界。\n4. 分支体里的变量 select! 里 result = f1 =\u003e result 返回的是绑定名 result（类型 T），不是 future 变量 f1（类型 Future）。这是初学者常犯的错。\n七、工程实践补充建议 异步不是让代码变快，而是让等待不阻塞：CPU 密集型任务用 async 没有收益，反而增加状态机开销。 Send + 'static 是 spawn 的硬约束：理解它背后的\"任务可能跨线程、生命周期独立\"，比记住报错更有用。 channel 是异步系统的骨架：生产者-消费者、fan-in/fan-out 都用得上。关channel 的时机（drop sender）需要显式设计，不能依赖运气。 超时几乎总是必要的：任何可能挂起的外部操作都应设超时，用 select! 或 timeout 组合。 警惕取消安全：被 select! 丢弃的 Future 若正在做有副作用的 IO，可能造成状态不一致。要么保证取消安全，要么用 spawn 让它独立于 select 运行。 盲目并发也可能更慢：任务数远超 CPU 核数时调度开销上升，需要用 Semaphore 限制并发度。 结语 四个练习串成一条异步能力的构建链：\nFuture 状态机（惰性 + poll + Waker） ↓ 交给执行器调度 tokio::spawn（任务并发，句柄收集保证顺序） ↓ 任务间通信 mpsc channel（有界缓冲，sender drop 决定关闭） ↓ 组合与限时 select! / timeout（竞速、取消、超时） 再往上看真实异步系统——Web 服务器、数据库连接池、分布式 RPC——无非是在这些原型上增加了背压、取消安全、取消令牌、优雅关闭等工程机制。底层原理，你已经掌握了。\n",
+  "wordCount" : "569",
+  "inLanguage": "en",
+  "datePublished": "2026-11-24T21:59:34+08:00",
+  "dateModified": "2026-11-24T21:59:34+08:00",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "http://localhost:1313/posts/oscamp-rust05/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "Minghan的博客",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "http://localhost:1313/favicon.ico"
+    }
+  }
+}
+</script>
+</head>
+<body id="top">
+    <header class="header">
+    <nav class="header-nav">
+        <div class="logo">
+            <a href="http://localhost:1313/" accesskey="h" title="Minghan的博客 (Alt + H)">Minghan的博客</a>
+            <div class="logo-switches">
+                <button id="theme-toggle" class="theme-toggle" accesskey="t" title="(Alt + T)" aria-label="Toggle theme">
+                    <svg class="moon" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                    <svg class="sun" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="5"></circle>
+                        <line x1="12" y1="1" x2="12" y2="3"></line>
+                        <line x1="12" y1="21" x2="12" y2="23"></line>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                        <line x1="1" y1="12" x2="3" y2="12"></line>
+                        <line x1="21" y1="12" x2="23" y2="12"></line>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <ul id="menu" class="menu">
+            <li>
+                <a href="http://localhost:1313/posts/" title="文章">
+                    <span>文章</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/archives/" title="归档">
+                    <span>归档</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/categories/" title="分类">
+                    <span>分类</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/tags/" title="标签">
+                    <span>标签</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/moments/" title="随记">
+                    <span>随记</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/photos/" title="照片墙">
+                    <span>照片墙</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/books/" title="阅读">
+                    <span>阅读</span>
+                </a>
+            </li>
+            <li>
+                <a href="http://localhost:1313/about/" title="关于">
+                    <span>关于</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+</header>
+<main class="main">
+
+<article class="post-single">
+  <header class="post-header">
+    <nav class="breadcrumbs" role="navigation" aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+                <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <a href="/posts/">Posts</a>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevron-right">
+        <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+</nav>
+    <h1 class="post-title entry-hint-parent">
+      OSCamp-Rust基础5: 异步编程
+    </h1>
+    <div class="post-meta">
+
+<span title='2026-11-24 21:59:34 +0800 CST'>November 24, 2026</span>&nbsp;·&nbsp;<span>3 min</span>&nbsp;·&nbsp;<span>569 words</span>
+
+</div>
+  </header> <details class="toc"  open>
+    <summary accesskey="c" title="(Alt + C)">
+        <span class="title">Table of Contents</span>
+    </summary>
+
+    <div class="inner"><ul>
+            <li>
+                <a href="#%e4%b8%80%e7%9f%a5%e8%af%86%e5%9c%b0%e5%9b%be" aria-label="一、知识地图">一、知识地图</a></li>
+            <li>
+                <a href="#%e4%ba%8casync-%e7%9a%84%e5%bf%83%e6%99%ba%e6%a8%a1%e5%9e%8b" aria-label="二、async 的心智模型">二、async 的心智模型</a><ul>
+                    
+            <li>
+                <a href="#1-future-%e6%98%af%e6%83%b0%e6%80%a7%e7%9a%84" aria-label="1. Future 是惰性的">1. Future 是惰性的</a></li>
+            <li>
+                <a href="#2-waker%e9%81%bf%e5%85%8d%e5%bf%99%e7%ad%89%e7%9a%84%e9%80%9a%e7%9f%a5%e6%9c%ba%e5%88%b6" aria-label="2. Waker：避免忙等的通知机制">2. Waker：避免忙等的通知机制</a></li>
+            <li>
+                <a href="#3-%e6%89%a7%e8%a1%8c%e5%99%a8%e4%b8%8e%e6%97%a0%e6%a0%88%e7%9a%84%e4%bc%98%e5%8a%bf" aria-label="3. 执行器与&quot;无栈&quot;的优势">3. 执行器与&quot;无栈&quot;的优势</a></li>
+            <li>
+                <a href="#4-%e5%b9%b6%e5%8f%91%e4%b8%8d%e7%ad%89%e4%ba%8e%e5%b9%b6%e8%a1%8c" aria-label="4. 并发不等于并行">4. 并发不等于并行</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%89%e7%bb%83%e4%b9%a0%e4%b8%80%e6%89%8b%e5%86%99-future-%e7%9a%84%e7%90%86%e8%a7%a3%e8%a6%81%e7%82%b9" aria-label="三、练习一：手写 Future 的理解要点">三、练习一：手写 Future 的理解要点</a><ul>
+                    
+            <li>
+                <a href="#countdown%e7%94%a8%e7%8a%b6%e6%80%81%e6%8e%a8%e8%bf%9b%e7%9a%84%e8%bf%b7%e4%bd%a0%e7%8a%b6%e6%80%81%e6%9c%ba" aria-label="CountDown：用状态推进的迷你状态机">CountDown：用状态推进的迷你状态机</a></li>
+            <li>
+                <a href="#yieldonce%e6%9c%80%e5%b0%8f%e7%8a%b6%e6%80%81%e6%9c%ba" aria-label="YieldOnce：最小状态机">YieldOnce：最小状态机</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%9b%9b%e7%bb%83%e4%b9%a0%e4%ba%8ctokio-%e4%bb%bb%e5%8a%a1%e7%9a%84%e7%90%86%e8%a7%a3%e8%a6%81%e7%82%b9" aria-label="四、练习二：Tokio 任务的理解要点">四、练习二：Tokio 任务的理解要点</a><ul>
+                    
+            <li>
+                <a href="#1-spawn-%e7%ab%8b%e5%8d%b3%e8%bf%94%e5%9b%9eawait-%e6%89%8d%e7%ad%89%e5%be%85" aria-label="1. spawn 立即返回，await 才等待">1. spawn 立即返回，await 才等待</a></li>
+            <li>
+                <a href="#2-%e9%a1%ba%e5%ba%8f%e6%80%a7%e7%94%b1%e6%94%b6%e9%9b%86%e7%ab%af%e4%bf%9d%e8%af%81" aria-label="2. 顺序性由收集端保证">2. 顺序性由收集端保证</a></li>
+            <li>
+                <a href="#3-%e5%bc%82%e6%ad%a5-sleep-%e4%b8%ba%e4%bb%80%e4%b9%88%e8%83%bd%e5%b9%b6%e5%8f%91" aria-label="3. 异步 sleep 为什么能并发">3. 异步 sleep 为什么能并发</a></li>
+            <li>
+                <a href="#4-%e4%b8%80%e4%b8%aa%e8%87%b4%e5%91%bd%e7%9a%84%e9%a1%ba%e5%ba%8f%e9%94%99%e8%af%af" aria-label="4. 一个致命的顺序错误">4. 一个致命的顺序错误</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%ba%94%e7%bb%83%e4%b9%a0%e4%b8%89%e5%bc%82%e6%ad%a5-channel-%e7%9a%84%e7%90%86%e8%a7%a3%e8%a6%81%e7%82%b9" aria-label="五、练习三：异步 Channel 的理解要点">五、练习三：异步 Channel 的理解要点</a><ul>
+                    
+            <li>
+                <a href="#1-mpsc-%e6%98%af%e4%bb%80%e4%b9%88" aria-label="1. mpsc 是什么">1. mpsc 是什么</a></li>
+            <li>
+                <a href="#2-%e5%85%b3%e9%97%ad%e6%9d%a1%e4%bb%b6%e6%98%af%e8%bf%99%e9%a2%98%e7%9a%84%e5%91%bd%e9%97%a8" aria-label="2. 关闭条件是这题的命门">2. 关闭条件是这题的命门</a></li>
+            <li>
+                <a href="#3-%e5%ae%b9%e9%87%8f%e4%b8%8e%e9%a1%ba%e5%ba%8f" aria-label="3. 容量与顺序">3. 容量与顺序</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e5%85%ad%e7%bb%83%e4%b9%a0%e5%9b%9bselect-%e4%b8%8e%e8%b6%85%e6%97%b6%e7%9a%84%e7%90%86%e8%a7%a3%e8%a6%81%e7%82%b9" aria-label="六、练习四：select 与超时的理解要点">六、练习四：select 与超时的理解要点</a><ul>
+                    
+            <li>
+                <a href="#1-select-%e7%9a%84%e7%ab%9e%e9%80%9f%e4%b8%8e%e5%8f%96%e6%b6%88" aria-label="1. select! 的竞速与取消">1. select! 的竞速与取消</a></li>
+            <li>
+                <a href="#2-%e8%b6%85%e6%97%b6%e7%9a%84%e6%9c%ac%e8%b4%a8%e5%b0%b1%e6%98%af%e8%b5%9b%e8%b7%91" aria-label="2. 超时的本质就是赛跑">2. 超时的本质就是赛跑</a></li>
+            <li>
+                <a href="#3-%e5%8f%96%e6%b6%88%e5%ae%89%e5%85%a8cancellation-safety" aria-label="3. 取消安全（cancellation safety）">3. 取消安全（cancellation safety）</a></li>
+            <li>
+                <a href="#4-%e5%88%86%e6%94%af%e4%bd%93%e9%87%8c%e7%9a%84%e5%8f%98%e9%87%8f" aria-label="4. 分支体里的变量">4. 分支体里的变量</a></li></ul>
+            </li>
+            <li>
+                <a href="#%e4%b8%83%e5%b7%a5%e7%a8%8b%e5%ae%9e%e8%b7%b5%e8%a1%a5%e5%85%85%e5%bb%ba%e8%ae%ae" aria-label="七、工程实践补充建议">七、工程实践补充建议</a></li>
+            <li>
+                <a href="#%e7%bb%93%e8%af%ad" aria-label="结语">结语</a>
+            </li>
+        </ul>
+    </div>
+</details>
+
+  <div class="post-content md-content"><p>上一章的绿色线程是<strong>有栈协程</strong>：每个任务背着一个独立栈，靠切换栈指针实现并发，切换成本高、内存开销大。<code>async/await</code> 走的是另一条路——<strong>无栈协程</strong>：编译器把 <code>async fn</code> 变成一个状态机，挂起时只保留一个普通结构体，不保留整个调用栈。于是一个线程上能跑几万个任务。</p>
+<p><code>05_async_programming</code> 目录的四个练习，从手写 <code>Future</code> 一路走到 <code>select!</code> 竞速。本文以理解为主：重点讲清&quot;异步到底在做什么&quot;，代码只保留最能说明问题的片段。</p>
+<h2 id="一知识地图">一、知识地图<a hidden class="anchor" aria-hidden="true" href="#一知识地图">#</a></h2>
+<table>
+	<thead>
+			<tr>
+					<th>练习</th>
+					<th>理解的核心</th>
+					<th>关键 API</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>01_basic_future</code></td>
+					<td>Future 是惰性状态机，poll 三态 + Waker</td>
+					<td><code>Future::poll</code>、<code>Poll</code>、<code>wake_by_ref</code></td>
+			</tr>
+			<tr>
+					<td><code>02_tokio_tasks</code></td>
+					<td>spawn 立即返回句柄，await 才等待</td>
+					<td><code>tokio::spawn</code>、<code>JoinHandle</code></td>
+			</tr>
+			<tr>
+					<td><code>03_async_channel</code></td>
+					<td>channel 关闭 = 所有 sender drop 且缓冲排空</td>
+					<td><code>mpsc::channel</code>、<code>send</code>/<code>recv</code></td>
+			</tr>
+			<tr>
+					<td><code>04_select_timeout</code></td>
+					<td>多个 Future 竞速，胜出者返回，其余取消</td>
+					<td><code>select!</code>、<code>timeout</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>四个练习的认知链条：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">理解 Future 状态机 → 让执行器调度它 → 任务间用 channel 通信 → 用 select 组合与限时
+</span></span></code></pre></div><h2 id="二async-的心智模型">二、async 的心智模型<a hidden class="anchor" aria-hidden="true" href="#二async-的心智模型">#</a></h2>
+<h3 id="1-future-是惰性的">1. Future 是惰性的<a hidden class="anchor" aria-hidden="true" href="#1-future-是惰性的">#</a></h3>
+<p><code>async {}</code> 创建的只是一个&quot;惰性&quot;状态机——不 poll 它，里面一行代码都不会执行。这和直接调用函数有本质区别。Rust 的核心 trait 是：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">trait</span><span class="w"> </span><span class="n">Future</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">type</span> <span class="nc">Output</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">fn</span> <span class="nf">poll</span><span class="p">(</span><span class="bp">self</span>: <span class="nc">Pin</span><span class="o">&lt;&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">cx</span>: <span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">Context</span><span class="o">&lt;</span><span class="nb">&#39;_</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nc">Poll</span><span class="o">&lt;</span><span class="bp">Self</span>::<span class="n">Output</span><span class="o">&gt;</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="k">pub</span><span class="w"> </span><span class="k">enum</span> <span class="nc">Poll</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Ready</span><span class="p">(</span><span class="n">T</span><span class="p">),</span><span class="w"> </span><span class="n">Pending</span><span class="w"> </span><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><p><code>poll</code> 问 Future &ldquo;好了没&rdquo;：好了返回 <code>Ready(value)</code>，没好返回 <code>Pending</code>。<code>foo.await</code> 展开后就是一个循环——poll <code>foo</code>，Pending 就把当前 task 挂起，被唤醒后再 poll。</p>
+<h3 id="2-waker避免忙等的通知机制">2. Waker：避免忙等的通知机制<a hidden class="anchor" aria-hidden="true" href="#2-waker避免忙等的通知机制">#</a></h3>
+<p>如果返回 <code>Pending</code> 后执行器傻傻地反复 poll，就是忙等，浪费 CPU。<code>Waker</code> 解决这个问题：</p>
+<ul>
+<li>Future 返回 <code>Pending</code> 前，通过 <code>cx.waker()</code> 拿到 waker，注册到事件源（定时器、socket、channel）。</li>
+<li>事件就绪时调用 <code>waker.wake()</code>，执行器把 task 重新放进就绪队列。</li>
+<li>执行器只在被唤醒后才再次 poll。</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">执行器 ──poll──▶ Future ──Pending──▶ 挂起
+</span></span><span class="line"><span class="cl">   ▲                                    │
+</span></span><span class="line"><span class="cl">   └──── wake 重新排队 ◀──── Waker ◀── 事件就绪
+</span></span></code></pre></div><h3 id="3-执行器与无栈的优势">3. 执行器与&quot;无栈&quot;的优势<a hidden class="anchor" aria-hidden="true" href="#3-执行器与无栈的优势">#</a></h3>
+<p>Tokio 就是执行器：维护就绪队列、poll task、处理唤醒、管理定时器和 IO 驱动。<code>#[tokio::test]</code> 做的就是建一个 runtime 来 poll 测试函数。</p>
+<p>无栈的好处在于内存：有栈协程每个任务要预留几 KB 到几 MB 的栈，无栈协程的状态机大小由编译器精确计算，通常只有几十到几百字节。这是 async 能支撑海量并发的根本原因。</p>
+<h3 id="4-并发不等于并行">4. 并发不等于并行<a hidden class="anchor" aria-hidden="true" href="#4-并发不等于并行">#</a></h3>
+<ul>
+<li><strong>并发（concurrent）</strong>：多个任务在重叠的时间段推进，不一定同时执行。单线程交替 poll 就是并发。</li>
+<li><strong>并行（parallel）</strong>：真正同时执行，需要多线程。</li>
+</ul>
+<p>Tokio 多线程 runtime 下任务可以在不同线程并行；但即使单线程，异步 <code>sleep</code> 也能让多个任务并发推进——因为等待时线程不阻塞。</p>
+<h2 id="三练习一手写-future-的理解要点">三、练习一：手写 Future 的理解要点<a hidden class="anchor" aria-hidden="true" href="#三练习一手写-future-的理解要点">#</a></h2>
+<h3 id="countdown用状态推进的迷你状态机"><code>CountDown</code>：用状态推进的迷你状态机<a hidden class="anchor" aria-hidden="true" href="#countdown用状态推进的迷你状态机">#</a></h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">fn</span> <span class="nf">poll</span><span class="p">(</span><span class="bp">self</span>: <span class="nc">Pin</span><span class="o">&lt;&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">cx</span>: <span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">Context</span><span class="o">&lt;</span><span class="nb">&#39;_</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span>-&gt; <span class="nc">Poll</span><span class="o">&lt;&amp;</span><span class="nb">&#39;static</span><span class="w"> </span><span class="kt">str</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">this</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="bp">self</span><span class="p">.</span><span class="n">get_mut</span><span class="p">();</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="n">this</span><span class="p">.</span><span class="n">count</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">Poll</span>::<span class="n">Ready</span><span class="p">(</span><span class="s">&#34;liftoff!&#34;</span><span class="p">)</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">this</span><span class="p">.</span><span class="n">count</span><span class="w"> </span><span class="o">-=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">cx</span><span class="p">.</span><span class="n">waker</span><span class="p">().</span><span class="n">wake_by_ref</span><span class="p">();</span><span class="w">  </span><span class="c1">// &#34;请再 poll 我一次&#34;
+</span></span></span><span class="line"><span class="cl"><span class="w">        </span><span class="n">Poll</span>::<span class="n">Pending</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="p">}</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><p>两个理解点：</p>
+<ul>
+<li><strong><code>get_mut()</code></strong>：<code>poll</code> 收到 <code>Pin&lt;&amp;mut Self&gt;</code>。<code>CountDown</code> 没有自引用字段，是 <code>Unpin</code> 的，所以能安全拿到 <code>&amp;mut</code>。</li>
+<li><strong><code>wake_by_ref()</code></strong>：这个 Future 没有真实事件源，只能立即自唤醒告诉执行器&quot;再 poll 我&quot;。<code>new(3)</code> 会被 poll 4 次——前三次 count 递减返回 Pending，第四次看到 0 返回 Ready。</li>
+</ul>
+<h3 id="yieldonce最小状态机"><code>YieldOnce</code>：最小状态机<a hidden class="anchor" aria-hidden="true" href="#yieldonce最小状态机">#</a></h3>
+<p>一个 <code>bool</code> 字段记录是否让出过：第一次设 <code>true</code>、唤醒、返回 Pending；第二次返回 Ready。它就是 <code>tokio::task::yield_now()</code> 的最小原型——让出一次，然后完成。</p>
+<blockquote>
+<p><strong>教学边界</strong>：这两个 Future 都立即自唤醒，等价于忙等的简化版。真实 Future 应在事件真正就绪时才 wake，否则浪费 CPU。</p>
+</blockquote>
+<h2 id="四练习二tokio-任务的理解要点">四、练习二：Tokio 任务的理解要点<a hidden class="anchor" aria-hidden="true" href="#四练习二tokio-任务的理解要点">#</a></h2>
+<h3 id="1-spawn-立即返回await-才等待">1. spawn 立即返回，await 才等待<a hidden class="anchor" aria-hidden="true" href="#1-spawn-立即返回await-才等待">#</a></h3>
+<p><code>tokio::spawn(async move { ... })</code> 把 Future 交给 runtime 后立即返回 <code>JoinHandle&lt;T&gt;</code>，不等待完成。<code>handle.await</code> 才等待并取出结果（返回 <code>Result&lt;T, JoinError&gt;</code>）。</p>
+<p><code>spawn</code> 要求 Future 是 <code>'static + Send</code>——因为它可能被调度到别的线程，生命周期不受调用者约束。这是 <code>async move</code> 里 <code>move</code> 不能省的原因：循环变量 <code>i</code> 必须被移进任务，否则借用活不到 <code>'static</code>。</p>
+<h3 id="2-顺序性由收集端保证">2. 顺序性由收集端保证<a hidden class="anchor" aria-hidden="true" href="#2-顺序性由收集端保证">#</a></h3>
+<p><code>concurrent_squares</code> 要求结果按 <code>0..n</code> 顺序，但任务完成顺序不定。诀窍：<strong>按 spawn 的顺序收集 handle，再逐个 await</strong>。虽然任务乱序完成，但结果压入 <code>Vec</code> 的顺序由遍历 handle 的顺序决定。</p>
+<p>这是异步编程的常用技巧——<strong>不要试图让并发任务按顺序完成，让收集端按顺序取结果</strong>。</p>
+<h3 id="3-异步-sleep-为什么能并发">3. 异步 sleep 为什么能并发<a hidden class="anchor" aria-hidden="true" href="#3-异步-sleep-为什么能并发">#</a></h3>
+<p><code>tokio::time::sleep</code> 是异步的：注册定时器后返回 <code>Pending</code>，挂起任务，线程立刻去 poll 别的任务。5 个 100ms 的任务总耗时约 100ms，而不是 500ms。</p>
+<p>反之，<code>std::thread::sleep</code> 会阻塞 worker 线程，导致真正的串行——这是这类练习最经典的失败原因。测试断言 <code>elapsed &lt; 400ms</code>，就是在验证任务确实并发。</p>
+<h3 id="4-一个致命的顺序错误">4. 一个致命的顺序错误<a hidden class="anchor" aria-hidden="true" href="#4-一个致命的顺序错误">#</a></h3>
+<p>把 <code>await</code> 放进 spawn 循环里：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="k">for</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="mi">0</span><span class="o">..</span><span class="n">n</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">handles</span><span class="p">.</span><span class="n">push</span><span class="p">(</span><span class="n">tokio</span>::<span class="n">spawn</span><span class="p">(</span><span class="o">..</span><span class="p">.));</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">handle</span><span class="p">.</span><span class="k">await</span><span class="p">;</span><span class="w">  </span><span class="c1">// 错：spawn 一个就等一个，退化成串行
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><p>正确做法是<strong>先收集全部 handle，再统一 await</strong>。</p>
+<h2 id="五练习三异步-channel-的理解要点">五、练习三：异步 Channel 的理解要点<a hidden class="anchor" aria-hidden="true" href="#五练习三异步-channel-的理解要点">#</a></h2>
+<h3 id="1-mpsc-是什么">1. mpsc 是什么<a hidden class="anchor" aria-hidden="true" href="#1-mpsc-是什么">#</a></h3>
+<p><code>mpsc::channel(cap)</code> 返回 <code>(Sender&lt;T&gt;, Receiver&lt;T&gt;)</code>。<code>Sender</code> 可以 clone 出多个（多生产者），<code>Receiver</code> 不能 clone（单消费者）。<code>send</code>/<code>recv</code> 都是 async——缓冲区满/空时挂起而非阻塞线程。</p>
+<h3 id="2-关闭条件是这题的命门">2. 关闭条件是这题的命门<a hidden class="anchor" aria-hidden="true" href="#2-关闭条件是这题的命门">#</a></h3>
+<p><code>recv()</code> 返回 <code>None</code> 当且仅当：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">所有 sender（含原始 tx 和每个 clone）都已 drop
+</span></span><span class="line"><span class="cl">       且
+</span></span><span class="line"><span class="cl">缓冲区已排空
+</span></span></code></pre></div><p>注意&quot;所有&quot;包括原始 <code>tx</code>。哪怕你只 clone 了一个 sender 交给任务，原始 <code>tx</code> 还活着，channel 就永远不关，消费者的 <code>while let Some</code> 会永远等下去。<strong>这就是 fan_in 特别强调 <code>drop(tx)</code> 的原因</strong>，也是最常见的异步死锁。</p>
+<p>理解 channel 的关键在于把<strong>所有权和生命周期联系起来</strong>：谁持有 sender，谁就握着&quot;我还会发消息&quot;的承诺；放下 sender 就是声明&quot;我发完了&quot;。</p>
+<h3 id="3-容量与顺序">3. 容量与顺序<a hidden class="anchor" aria-hidden="true" href="#3-容量与顺序">#</a></h3>
+<p>容量设成 <code>items.len().max(1)</code> 保证生产者能一次性塞入所有 item 而不阻塞；<code>.max(1)</code> 处理空输入（<code>channel(0)</code> 会 panic）。channel 是 FIFO，所以 <code>producer_consumer</code> 的结果天然等于原输入顺序。</p>
+<p><code>fan_in</code> 里多个生产者并发发送，到达顺序不定，测试期望按 <code>producer 0/1/2</code> 排列，所以消费者收到后必须 <code>sort()</code>。</p>
+<h2 id="六练习四select-与超时的理解要点">六、练习四：select 与超时的理解要点<a hidden class="anchor" aria-hidden="true" href="#六练习四select-与超时的理解要点">#</a></h2>
+<h3 id="1-select-的竞速与取消">1. select! 的竞速与取消<a hidden class="anchor" aria-hidden="true" href="#1-select-的竞速与取消">#</a></h3>
+<p><code>select!</code> 同时 poll 多个分支的 Future：谁先 <code>Ready</code>，就执行谁的分支体，返回值绑定到你写的变量上。<strong>其余未完成的分支被 drop（取消）</strong>，后面的代码永远不执行。</p>
+<p>这就是 <code>sleep(200ms)</code> 输给 <code>sleep(10ms)</code> 后不会继续计时的原因。多个分支同时 Ready 时 <code>select!</code> 随机挑一个（公平性），不保证书写顺序。</p>
+<h3 id="2-超时的本质就是赛跑">2. 超时的本质就是赛跑<a hidden class="anchor" aria-hidden="true" href="#2-超时的本质就是赛跑">#</a></h3>
+<p><code>tokio::time::timeout(d, future)</code> 返回 <code>Result&lt;T, Elapsed&gt;</code>——future 在时限内完成是 <code>Ok</code>，超时是 <code>Err</code>。用 <code>.ok()</code> 转成题目要的 <code>Option&lt;T&gt;</code> 即可。</p>
+<p>它的内部就是让 future 和一个 <code>sleep(d)</code> 竞速。用 <code>select!</code> 手写等价逻辑能看清本质：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-rust" data-lang="rust"><span class="line"><span class="cl"><span class="n">tokio</span>::<span class="fm">select!</span><span class="w"> </span><span class="p">{</span><span class="w">
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">future</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">result</span><span class="p">),</span><span class="w">                    </span><span class="c1">// future 赢
+</span></span></span><span class="line"><span class="cl"><span class="w">    </span><span class="n">_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">sleep</span><span class="p">(</span><span class="n">Duration</span>::<span class="n">from_millis</span><span class="p">(</span><span class="n">timeout_ms</span><span class="p">))</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="nb">None</span><span class="p">,</span><span class="w"> </span><span class="c1">// 定时器赢
+</span></span></span><span class="line"><span class="cl"><span class="p">}</span><span class="w">
+</span></span></span></code></pre></div><h3 id="3-取消安全cancellation-safety">3. 取消安全（cancellation safety）<a hidden class="anchor" aria-hidden="true" href="#3-取消安全cancellation-safety">#</a></h3>
+<p><code>select!</code> 会 drop 失败分支的 Future，中断在任意 poll 点。对 <code>sleep</code>、纯计算、立即返回的 <code>async {}</code> 都无害（无副作用、状态可丢）；但对&quot;执行了一半的 IO&quot;可能有问题，比如写了一半的消息。这是生产代码用 <code>select!</code> 必须想一想的边界。</p>
+<h3 id="4-分支体里的变量">4. 分支体里的变量<a hidden class="anchor" aria-hidden="true" href="#4-分支体里的变量">#</a></h3>
+<p><code>select!</code> 里 <code>result = f1 =&gt; result</code> 返回的是绑定名 <code>result</code>（类型 <code>T</code>），不是 future 变量 <code>f1</code>（类型 <code>Future</code>）。这是初学者常犯的错。</p>
+<h2 id="七工程实践补充建议">七、工程实践补充建议<a hidden class="anchor" aria-hidden="true" href="#七工程实践补充建议">#</a></h2>
+<ul>
+<li><strong>异步不是让代码变快，而是让等待不阻塞</strong>：CPU 密集型任务用 async 没有收益，反而增加状态机开销。</li>
+<li><strong><code>Send + 'static</code> 是 spawn 的硬约束</strong>：理解它背后的&quot;任务可能跨线程、生命周期独立&quot;，比记住报错更有用。</li>
+<li><strong>channel 是异步系统的骨架</strong>：生产者-消费者、fan-in/fan-out 都用得上。关channel 的时机（drop sender）需要显式设计，不能依赖运气。</li>
+<li><strong>超时几乎总是必要的</strong>：任何可能挂起的外部操作都应设超时，用 <code>select!</code> 或 <code>timeout</code> 组合。</li>
+<li><strong>警惕取消安全</strong>：被 <code>select!</code> 丢弃的 Future 若正在做有副作用的 IO，可能造成状态不一致。要么保证取消安全，要么用 <code>spawn</code> 让它独立于 select 运行。</li>
+<li><strong>盲目并发也可能更慢</strong>：任务数远超 CPU 核数时调度开销上升，需要用 <code>Semaphore</code> 限制并发度。</li>
+</ul>
+<h2 id="结语">结语<a hidden class="anchor" aria-hidden="true" href="#结语">#</a></h2>
+<p>四个练习串成一条异步能力的构建链：</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">Future 状态机（惰性 + poll + Waker）
+</span></span><span class="line"><span class="cl">        ↓  交给执行器调度
+</span></span><span class="line"><span class="cl">tokio::spawn（任务并发，句柄收集保证顺序）
+</span></span><span class="line"><span class="cl">        ↓  任务间通信
+</span></span><span class="line"><span class="cl">mpsc channel（有界缓冲，sender drop 决定关闭）
+</span></span><span class="line"><span class="cl">        ↓  组合与限时
+</span></span><span class="line"><span class="cl">select! / timeout（竞速、取消、超时）
+</span></span></code></pre></div><p>再往上看真实异步系统——Web 服务器、数据库连接池、分布式 RPC——无非是在这些原型上增加了背压、取消安全、取消令牌、优雅关闭等工程机制。底层原理，你已经掌握了。</p>
+
+
+  </div>
+
+  <footer class="post-footer">
+    <ul class="post-tags">
+      <li><a href="http://localhost:1313/tags/%E5%BC%82%E6%AD%A5%E7%BC%96%E7%A8%8B/">异步编程</a></li>
+      <li><a href="http://localhost:1313/tags/async/">Async</a></li>
+      <li><a href="http://localhost:1313/tags/tokio/">Tokio</a></li>
+      <li><a href="http://localhost:1313/tags/future/">Future</a></li>
+      <li><a href="http://localhost:1313/tags/%E5%B9%B6%E5%8F%91/">并发</a></li>
+    </ul>
+<nav class="paginav">
+  <a class="next" href="http://localhost:1313/posts/oscamp-rust04/">
+    <span class="title">Next »</span>
+    <span>OSCamp-Rust基础4: 协作式调度</span>
+  </a>
+</nav>
+
+  </footer>
+</article>
+    </main>
+    
+<footer class="footer">
+        <span>&copy; 2026 <a href="http://localhost:1313/">Minghan的博客</a></span> · 
+
+    
+    
+    <span>
+        Powered by
+        <a href="https://gohugo.io/?utm_source=papermod" rel="noopener" target="_blank">Hugo</a> &
+        <a href="https://github.com/adityatelange/hugo-PaperMod/" rel="noopener" target="_blank">PaperMod</a>
+    </span>
+</footer>
+<a href="#top" id="top-link" class="top-link hidden" aria-label="go to top" title="Go to Top (Alt + G)" accesskey="g">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" class="feather feather-chevrons-up">
+        <polyline points="17 11 12 6 7 11"></polyline>
+        <polyline points="17 18 12 13 7 18"></polyline>
+    </svg>
+</a><script src="/js/toc-scrollspy.js" defer></script>
+
+<script>
+    let menu = document.getElementById('menu');
+    if (menu) {
+        
+        const scrollPosition = localStorage.getItem("menu-scroll-position");
+        if (scrollPosition) {
+            menu.scrollLeft = parseInt(scrollPosition, 10);
+        }
+        
+        menu.onscroll = function () {
+            localStorage.setItem("menu-scroll-position", menu.scrollLeft);
+        }
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener("click", function (e) {
+            e.preventDefault();
+            var id = this.getAttribute("href").substr(1);
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView({
+                    behavior: "smooth"
+                });
+            } else {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView();
+            }
+            if (id === "top") {
+                history.replaceState(null, null, " ");
+            } else {
+                history.pushState(null, null, `#${id}`);
+            }
+        });
+    });
+
+</script>
+<script>
+    var toplink = document.getElementById("top-link");
+    window.onscroll = function () {
+        const scrollThreshold = window.innerHeight;
+        if (document.body.scrollTop > scrollThreshold || document.documentElement.scrollTop > scrollThreshold) {
+            toplink.classList.remove("hidden");
+        } else {
+            toplink.classList.add("hidden");
+        }
+    };
+
+</script>
+<script>
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        const html = document.querySelector("html");
+        if (html.dataset.theme === "dark") {
+            html.dataset.theme = 'light';
+            localStorage.setItem("pref-theme", 'light');
+        } else {
+            html.dataset.theme = 'dark';
+            localStorage.setItem("pref-theme", 'dark');
+        }
+    })
+
+</script>
+<script>
+    document.querySelectorAll('pre > code').forEach((codeblock) => {
+        const container = codeblock.parentNode.parentNode;
+
+        const copybutton = document.createElement('button');
+        copybutton.classList.add('copy-code');
+        copybutton.innerHTML = 'copy';
+
+        function copyingDone() {
+            copybutton.innerHTML = 'copied!';
+            setTimeout(() => {
+                copybutton.innerHTML = 'copy';
+            }, 2000);
+        }
+
+        copybutton.addEventListener('click', (cb) => {
+            if ('clipboard' in navigator) {
+                navigator.clipboard.writeText(codeblock.textContent);
+                copyingDone();
+                return;
+            }
+
+            const range = document.createRange();
+            range.selectNodeContents(codeblock);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            try {
+                document.execCommand('copy');
+                copyingDone();
+            } catch (e) { };
+            selection.removeRange(range);
+        });
+
+        if (container.classList.contains("highlight")) {
+            container.appendChild(copybutton);
+        } else if (container.parentNode.firstChild == container) {
+            
+        } else if (codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName == "TABLE") {
+            
+            codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(copybutton);
+        } else {
+            
+            codeblock.parentNode.appendChild(copybutton);
+        }
+    });
+</script>
+</body>
+
+</html>

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>调度器 on Minghan的博客</title>
+    <link>http://localhost:1313/tags/%E8%B0%83%E5%BA%A6%E5%99%A8/</link>
+    <description>Recent content in 调度器 on Minghan的博客</description>
+    <generator>Hugo</generator>
+    <language>zh-CN</language>
+    <lastBuildDate>Tue, 24 Nov 2026 21:58:43 +0800</lastBuildDate>
+    <atom:link href="http://localhost:1313/tags/%E8%B0%83%E5%BA%A6%E5%99%A8/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Rust: 协作式调度</title>
+      <link>http://localhost:1313/posts/oscamp-rust04/</link>
+      <pubDate>Tue, 24 Nov 2026 21:58:43 +0800</pubDate>
+      <guid>http://localhost:1313/posts/oscamp-rust04/</guid>
+      <description>&lt;p&gt;在之前的练习里，多线程的调度由操作系统完成——我们只管用 &lt;code&gt;Mutex&lt;/code&gt;、&lt;code&gt;Arc&lt;/code&gt; 和 &lt;code&gt;JoinHandle&lt;/code&gt;。但当自己写一个内核时，调度器得从零构建：谁来保存一个任务的现场？谁来挑选下一个任务？任务怎么主动让出 CPU？&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;04_context_switch&lt;/code&gt; 目录用两个练习回答这三个问题。它们只在 riscv64 上运行，核心是一小段手写汇编，但真正值得学的不是那 30 条指令，而是&lt;strong&gt;状态如何被冻结与解冻、控制流如何在多个栈之间编织&lt;/strong&gt;。本文以理解为主，代码只保留最能说明问题的片段。&lt;/p&gt;
+&lt;h2 id=&#34;一知识地图&#34;&gt;一、知识地图&lt;/h2&gt;
+&lt;table&gt;
+	&lt;thead&gt;
+			&lt;tr&gt;
+					&lt;th&gt;练习&lt;/th&gt;
+					&lt;th&gt;回答的问题&lt;/th&gt;
+					&lt;th&gt;核心机制&lt;/th&gt;
+			&lt;/tr&gt;
+	&lt;/thead&gt;
+	&lt;tbody&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;01_stack_coroutine&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;怎样把一个任务&amp;quot;冻住&amp;quot;再&amp;quot;唤醒&amp;quot;&lt;/td&gt;
+					&lt;td&gt;&lt;code&gt;TaskContext&lt;/code&gt; 存 callee-saved 寄存器 + naked asm&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;&lt;code&gt;02_green_threads&lt;/code&gt;&lt;/td&gt;
+					&lt;td&gt;多个任务怎样交替执行&lt;/td&gt;
+					&lt;td&gt;协作式调度 + 轮转状态机 + 全局回调指针&lt;/td&gt;
+			&lt;/tr&gt;
+	&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;两个练习的关系是&amp;quot;原语 → 系统&amp;quot;：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-text&#34; data-lang=&#34;text&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;switch_context（保存/恢复 14 个寄存器）
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;        ↓  封装成可管理的对象
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;GreenThread + Scheduler（轮转、状态、栈的生命周期）
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;h2 id=&#34;二理解上下文切换状态的冻结与解冻&#34;&gt;二、理解上下文切换：状态的冻结与解冻&lt;/h2&gt;
+&lt;h3 id=&#34;1-为什么只保存-callee-saved-寄存器&#34;&gt;1. 为什么只保存 callee-saved 寄存器&lt;/h3&gt;
+&lt;p&gt;RISC-V 把寄存器分成两拨：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;caller-saved&lt;/strong&gt;（&lt;code&gt;a0&lt;/code&gt;–&lt;code&gt;a7&lt;/code&gt;、&lt;code&gt;t0&lt;/code&gt;–&lt;code&gt;t6&lt;/code&gt;）：函数调用时调用者不指望它们保持不变，被调函数随便用。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;callee-saved&lt;/strong&gt;（&lt;code&gt;sp&lt;/code&gt;、&lt;code&gt;ra&lt;/code&gt;、&lt;code&gt;s0&lt;/code&gt;–&lt;code&gt;s11&lt;/code&gt;）：被调函数必须保证返回时它们和进入时一样。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;上下文切换要&amp;quot;冻结&amp;quot;一个任务，等未来某个时刻&amp;quot;解冻&amp;quot;继续跑。解冻后能正确执行的前提是：&lt;strong&gt;当初编译器假设稳定的那些值，真的没变&lt;/strong&gt;。这些值恰好就是 callee-saved 寄存器。少存一个 &lt;code&gt;s&lt;/code&gt; 寄存器，任务恢复后那个变量就忘了。&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;sp&lt;/code&gt;（栈顶）和 &lt;code&gt;ra&lt;/code&gt;（返回地址）是最关键的两个：&lt;code&gt;sp&lt;/code&gt; 决定局部变量在哪，&lt;code&gt;ra&lt;/code&gt; 决定函数返回到哪。这就是 &lt;code&gt;TaskContext&lt;/code&gt; 只有 14 个 &lt;code&gt;u64&lt;/code&gt; 字段的原因——不是随便选的，是 ABI 规定的最小完备现场。&lt;/p&gt;
+&lt;h3 id=&#34;2-ret-的双重身份一条指令两种语义&#34;&gt;2. &lt;code&gt;ret&lt;/code&gt; 的双重身份：一条指令，两种语义&lt;/h3&gt;
+&lt;p&gt;RISC-V 里 &lt;code&gt;ret&lt;/code&gt; 就是 &lt;code&gt;jalr zero, 0(ra)&lt;/code&gt;——跳到 &lt;code&gt;ra&lt;/code&gt; 指向的地址。这个练习最巧妙的地方在于复用它实现两件不同的事：&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

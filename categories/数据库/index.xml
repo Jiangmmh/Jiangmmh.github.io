@@ -1,91 +1,116 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>数据库 on Minghan的博客</title><link>https://Jiangmmh.github.io/categories/%E6%95%B0%E6%8D%AE%E5%BA%93/</link><description>Recent content in 数据库 on Minghan的博客</description><generator>Hugo</generator><language>en</language><lastBuildDate>Fri, 06 Nov 2026 20:57:50 +0800</lastBuildDate><atom:link href="https://Jiangmmh.github.io/categories/%E6%95%B0%E6%8D%AE%E5%BA%93/index.xml" rel="self" type="application/rss+xml"/><item><title>UCB CS186 Project 1：SQL</title><link>https://Jiangmmh.github.io/posts/cs186-proj1/</link><pubDate>Fri, 06 Nov 2026 20:57:50 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/cs186-proj1/</guid><description>&lt;h1 id="一项目介绍">一、项目介绍&lt;/h1>
-&lt;p>&lt;a href="https://cs186berkeley.net/">UCB CS186: Introduction to Database Systems&lt;/a> 是加州大学伯克利分校开设的数据库系统课程。课程通过理论讲解与编程项目相结合的方式，帮助学生理解数据库系统的设计与实现。&lt;/p>
-&lt;p>Project 1 主要围绕 SQL 展开，通过查询真实数据集，练习关系型数据库中最常用的查询操作。&lt;/p>
-&lt;p>本项目使用 Lahman Baseball Database，包含了大量美国职业棒球运动员的个人信息、比赛记录、球队信息、薪资以及名人堂入选记录等数据。&lt;/p>
-&lt;p>项目主要涉及以下 SQL 知识：&lt;/p>
-&lt;ul>
-&lt;li>基础查询：&lt;code>SELECT&lt;/code>、&lt;code>WHERE&lt;/code>、&lt;code>ORDER BY&lt;/code>；&lt;/li>
-&lt;li>聚合查询：&lt;code>GROUP BY&lt;/code>、&lt;code>HAVING&lt;/code>、&lt;code>COUNT&lt;/code>、&lt;code>SUM&lt;/code>、&lt;code>AVG&lt;/code>；&lt;/li>
-&lt;li>多表查询：&lt;code>INNER JOIN&lt;/code>、&lt;code>LEFT JOIN&lt;/code>；&lt;/li>
-&lt;li>子查询与公共表表达式：&lt;code>WITH&lt;/code>、&lt;code>CTE&lt;/code>；&lt;/li>
-&lt;li>窗口函数：&lt;code>LAG()&lt;/code>；&lt;/li>
-&lt;li>条件表达式：&lt;code>CASE WHEN&lt;/code>；&lt;/li>
-&lt;li>数据分桶与统计分析。&lt;/li>
-&lt;/ul>
-&lt;p>虽然这些内容都是 SQL 的基础知识，但通过本项目，可以进一步理解如何将实际业务需求转换为关系代数和 SQL 查询。&lt;/p>
-&lt;h2 id="11-环境准备">1.1 环境准备&lt;/h2>
-&lt;p>首先拉取项目仓库：&lt;/p>
-&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-bash" data-lang="bash">&lt;span class="line">&lt;span class="cl">git clone https://github.com/berkeley-cs186/sp26-proj1.git
-&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="nb">cd&lt;/span> sp26-proj1
-&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>下载数据库文件：&lt;a href="https://github.com/songsi1111/CS186-proj1/blob/main/lahman.db">lahman.db&lt;/a>&lt;/p>
-&lt;p>将数据库文件放到项目要求的位置。&lt;/p>
-&lt;p>本项目使用 SQLite，因此可以直接使用 SQLite 命令行工具查看数据库。&lt;/p>
-&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-bash" data-lang="bash">&lt;span class="line">&lt;span class="cl">sqlite3 lahman.db
-&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>查看数据库中的表：&lt;/p>
-&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-sql" data-lang="sql">&lt;span class="line">&lt;span class="cl">&lt;span class="p">.&lt;/span>&lt;span class="n">tables&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>查看表结构：&lt;/p>
-&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-sql" data-lang="sql">&lt;span class="line">&lt;span class="cl">&lt;span class="p">.&lt;/span>&lt;span class="k">schema&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="n">people&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="w">&lt;/span>&lt;span class="p">.&lt;/span>&lt;span class="k">schema&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="n">batting&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="w">&lt;/span>&lt;span class="p">.&lt;/span>&lt;span class="k">schema&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="n">salaries&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>也可以直接查询部分数据：&lt;/p>
-&lt;div class="highlight">&lt;pre tabindex="0" class="chroma">&lt;code class="language-sql" data-lang="sql">&lt;span class="line">&lt;span class="cl">&lt;span class="k">SELECT&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="o">*&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="w">&lt;/span>&lt;span class="k">FROM&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="n">people&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;span class="line">&lt;span class="cl">&lt;span class="w">&lt;/span>&lt;span class="k">LIMIT&lt;/span>&lt;span class="w"> &lt;/span>&lt;span class="mi">10&lt;/span>&lt;span class="p">;&lt;/span>&lt;span class="w">
-&lt;/span>&lt;/span>&lt;/span>&lt;/code>&lt;/pre>&lt;/div>&lt;p>建议在正式开始之前，先了解数据表的结构以及表之间的关联关系。对于数据库查询任务而言，理解数据模型往往比直接编写 SQL 更重要。&lt;/p></description></item><item><title>LevelDB源码学习: 调试环境</title><link>https://Jiangmmh.github.io/posts/leveldb01/</link><pubDate>Thu, 05 Nov 2026 17:36:38 +0800</pubDate><guid>https://Jiangmmh.github.io/posts/leveldb01/</guid><description>&lt;h1 id="一为什么选择-leveldb">一、为什么选择 LevelDB&lt;/h1>
-&lt;p>&lt;a href="https://github.com/google/leveldb">LevelDB&lt;/a> 是 Google 开源的一款高性能嵌入式 Key-Value 存储引擎，使用 C++ 编写。它提供有序的键值映射，支持基本的 Put、Get、Delete 操作，同时支持批量写入、快照、迭代器以及数据压缩。&lt;/p>
-&lt;p>LevelDB 虽然不是一个完整的关系型数据库，但它的实现涉及很多值得深入学习的系统编程技术：&lt;/p>
-&lt;ul>
-&lt;li>&lt;strong>LSM-Tree：&lt;/strong> 理解日志结构合并树的基本设计思想。&lt;/li>
-&lt;li>&lt;strong>WAL：&lt;/strong> 理解预写日志如何保证写入的持久性。&lt;/li>
-&lt;li>&lt;strong>MemTable：&lt;/strong> 理解内存中的有序数据结构及其实现。&lt;/li>
-&lt;li>&lt;strong>SSTable：&lt;/strong> 理解磁盘上的有序数据组织方式。&lt;/li>
-&lt;li>&lt;strong>Compaction：&lt;/strong> 理解后台数据合并、磁盘空间回收和读写放大的权衡。&lt;/li>
-&lt;li>&lt;strong>Cache：&lt;/strong> 理解缓存设计及引用计数。&lt;/li>
-&lt;li>&lt;strong>并发控制：&lt;/strong> 理解互斥锁、条件变量和后台任务调度。&lt;/li>
-&lt;/ul>
-&lt;p>相比从零开始阅读一个大型数据库，LevelDB 的代码规模相对适中，非常适合作为深入学习存储引擎的起点。&lt;/p>
-&lt;p>本文以 Apple Silicon Mac（M 系列芯片）为例，搭建一套可以进行源码阅读、单步调试、单元测试和性能测试的开发环境。&lt;/p>
-&lt;h1 id="二环境准备">二、环境准备&lt;/h1>
-&lt;h2 id="21-开发环境">2.1 开发环境&lt;/h2>
-&lt;p>本文使用以下工具：&lt;/p>
-&lt;table>
-&lt;thead>
-&lt;tr>
-&lt;th>工具&lt;/th>
-&lt;th>用途&lt;/th>
-&lt;/tr>
-&lt;/thead>
-&lt;tbody>
-&lt;tr>
-&lt;td>macOS&lt;/td>
-&lt;td>开发操作系统&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>Apple Clang&lt;/td>
-&lt;td>C/C++ 编译器&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>CMake&lt;/td>
-&lt;td>项目构建系统&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>Ninja&lt;/td>
-&lt;td>可选的构建后端&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>LLDB&lt;/td>
-&lt;td>源码级调试器&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>Git&lt;/td>
-&lt;td>源码版本管理&lt;/td>
-&lt;/tr>
-&lt;tr>
-&lt;td>VS Code&lt;/td>
-&lt;td>代码阅读和编辑&lt;/td>
-&lt;/tr>
-&lt;/tbody>
-&lt;/table>
-&lt;p>LevelDB 当前主线要求 C++17，CMake 工程要求 CMake 3.22 或更新版本。因此，需要提前准备合适的工具链。&lt;/p>
-&lt;h2 id="22-安装-xcode-command-line-tools">2.2 安装 Xcode Command Line Tools&lt;/h2>
-&lt;p>macOS 可以直接使用 Apple 提供的 Clang 工具链。&lt;/p></description></item></channel></rss>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>数据库 on Minghan的博客</title>
+    <link>http://localhost:1313/categories/%E6%95%B0%E6%8D%AE%E5%BA%93/</link>
+    <description>Recent content in 数据库 on Minghan的博客</description>
+    <generator>Hugo</generator>
+    <language>zh-CN</language>
+    <lastBuildDate>Fri, 06 Nov 2026 20:57:50 +0800</lastBuildDate>
+    <atom:link href="http://localhost:1313/categories/%E6%95%B0%E6%8D%AE%E5%BA%93/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>UCB CS186 Project 1：SQL </title>
+      <link>http://localhost:1313/posts/cs186-proj1/</link>
+      <pubDate>Fri, 06 Nov 2026 20:57:50 +0800</pubDate>
+      <guid>http://localhost:1313/posts/cs186-proj1/</guid>
+      <description>&lt;h1 id=&#34;一项目介绍&#34;&gt;一、项目介绍&lt;/h1&gt;
+&lt;p&gt;&lt;a href=&#34;https://cs186berkeley.net/&#34;&gt;UCB CS186: Introduction to Database Systems&lt;/a&gt; 是加州大学伯克利分校开设的数据库系统课程。课程通过理论讲解与编程项目相结合的方式，帮助学生理解数据库系统的设计与实现。&lt;/p&gt;
+&lt;p&gt;Project 1 主要围绕 SQL 展开，通过查询真实数据集，练习关系型数据库中最常用的查询操作。&lt;/p&gt;
+&lt;p&gt;本项目使用 Lahman Baseball Database，包含了大量美国职业棒球运动员的个人信息、比赛记录、球队信息、薪资以及名人堂入选记录等数据。&lt;/p&gt;
+&lt;p&gt;项目主要涉及以下 SQL 知识：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;基础查询：&lt;code&gt;SELECT&lt;/code&gt;、&lt;code&gt;WHERE&lt;/code&gt;、&lt;code&gt;ORDER BY&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;聚合查询：&lt;code&gt;GROUP BY&lt;/code&gt;、&lt;code&gt;HAVING&lt;/code&gt;、&lt;code&gt;COUNT&lt;/code&gt;、&lt;code&gt;SUM&lt;/code&gt;、&lt;code&gt;AVG&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;多表查询：&lt;code&gt;INNER JOIN&lt;/code&gt;、&lt;code&gt;LEFT JOIN&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;子查询与公共表表达式：&lt;code&gt;WITH&lt;/code&gt;、&lt;code&gt;CTE&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;窗口函数：&lt;code&gt;LAG()&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;条件表达式：&lt;code&gt;CASE WHEN&lt;/code&gt;；&lt;/li&gt;
+&lt;li&gt;数据分桶与统计分析。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;虽然这些内容都是 SQL 的基础知识，但通过本项目，可以进一步理解如何将实际业务需求转换为关系代数和 SQL 查询。&lt;/p&gt;
+&lt;h2 id=&#34;11-环境准备&#34;&gt;1.1 环境准备&lt;/h2&gt;
+&lt;p&gt;首先拉取项目仓库：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;git clone https://github.com/berkeley-cs186/sp26-proj1.git
+&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;nb&#34;&gt;cd&lt;/span&gt; sp26-proj1
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;下载数据库文件：&lt;a href=&#34;https://github.com/songsi1111/CS186-proj1/blob/main/lahman.db&#34;&gt;lahman.db&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;将数据库文件放到项目要求的位置。&lt;/p&gt;
+&lt;p&gt;本项目使用 SQLite，因此可以直接使用 SQLite 命令行工具查看数据库。&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-bash&#34; data-lang=&#34;bash&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;sqlite3 lahman.db
+&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;查看数据库中的表：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;n&#34;&gt;tables&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;查看表结构：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;people&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;batting&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;p&#34;&gt;.&lt;/span&gt;&lt;span class=&#34;k&#34;&gt;schema&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;salaries&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;也可以直接查询部分数据：&lt;/p&gt;
+&lt;div class=&#34;highlight&#34;&gt;&lt;pre tabindex=&#34;0&#34; class=&#34;chroma&#34;&gt;&lt;code class=&#34;language-sql&#34; data-lang=&#34;sql&#34;&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;SELECT&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;o&#34;&gt;*&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;FROM&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;n&#34;&gt;people&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&#34;line&#34;&gt;&lt;span class=&#34;cl&#34;&gt;&lt;span class=&#34;k&#34;&gt;LIMIT&lt;/span&gt;&lt;span class=&#34;w&#34;&gt; &lt;/span&gt;&lt;span class=&#34;mi&#34;&gt;10&lt;/span&gt;&lt;span class=&#34;p&#34;&gt;;&lt;/span&gt;&lt;span class=&#34;w&#34;&gt;
+&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;p&gt;建议在正式开始之前，先了解数据表的结构以及表之间的关联关系。对于数据库查询任务而言，理解数据模型往往比直接编写 SQL 更重要。&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>LevelDB源码学习: 调试环境</title>
+      <link>http://localhost:1313/posts/leveldb01/</link>
+      <pubDate>Thu, 05 Nov 2026 17:36:38 +0800</pubDate>
+      <guid>http://localhost:1313/posts/leveldb01/</guid>
+      <description>&lt;h1 id=&#34;一为什么选择-leveldb&#34;&gt;一、为什么选择 LevelDB&lt;/h1&gt;
+&lt;p&gt;&lt;a href=&#34;https://github.com/google/leveldb&#34;&gt;LevelDB&lt;/a&gt; 是 Google 开源的一款高性能嵌入式 Key-Value 存储引擎，使用 C++ 编写。它提供有序的键值映射，支持基本的 Put、Get、Delete 操作，同时支持批量写入、快照、迭代器以及数据压缩。&lt;/p&gt;
+&lt;p&gt;LevelDB 虽然不是一个完整的关系型数据库，但它的实现涉及很多值得深入学习的系统编程技术：&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;LSM-Tree：&lt;/strong&gt; 理解日志结构合并树的基本设计思想。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;WAL：&lt;/strong&gt; 理解预写日志如何保证写入的持久性。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;MemTable：&lt;/strong&gt; 理解内存中的有序数据结构及其实现。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;SSTable：&lt;/strong&gt; 理解磁盘上的有序数据组织方式。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Compaction：&lt;/strong&gt; 理解后台数据合并、磁盘空间回收和读写放大的权衡。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Cache：&lt;/strong&gt; 理解缓存设计及引用计数。&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;并发控制：&lt;/strong&gt; 理解互斥锁、条件变量和后台任务调度。&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;相比从零开始阅读一个大型数据库，LevelDB 的代码规模相对适中，非常适合作为深入学习存储引擎的起点。&lt;/p&gt;
+&lt;p&gt;本文以 Apple Silicon Mac（M 系列芯片）为例，搭建一套可以进行源码阅读、单步调试、单元测试和性能测试的开发环境。&lt;/p&gt;
+&lt;h1 id=&#34;二环境准备&#34;&gt;二、环境准备&lt;/h1&gt;
+&lt;h2 id=&#34;21-开发环境&#34;&gt;2.1 开发环境&lt;/h2&gt;
+&lt;p&gt;本文使用以下工具：&lt;/p&gt;
+&lt;table&gt;
+	&lt;thead&gt;
+			&lt;tr&gt;
+					&lt;th&gt;工具&lt;/th&gt;
+					&lt;th&gt;用途&lt;/th&gt;
+			&lt;/tr&gt;
+	&lt;/thead&gt;
+	&lt;tbody&gt;
+			&lt;tr&gt;
+					&lt;td&gt;macOS&lt;/td&gt;
+					&lt;td&gt;开发操作系统&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;Apple Clang&lt;/td&gt;
+					&lt;td&gt;C/C++ 编译器&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;CMake&lt;/td&gt;
+					&lt;td&gt;项目构建系统&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;Ninja&lt;/td&gt;
+					&lt;td&gt;可选的构建后端&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;LLDB&lt;/td&gt;
+					&lt;td&gt;源码级调试器&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;Git&lt;/td&gt;
+					&lt;td&gt;源码版本管理&lt;/td&gt;
+			&lt;/tr&gt;
+			&lt;tr&gt;
+					&lt;td&gt;VS Code&lt;/td&gt;
+					&lt;td&gt;代码阅读和编辑&lt;/td&gt;
+			&lt;/tr&gt;
+	&lt;/tbody&gt;
+&lt;/table&gt;
+&lt;p&gt;LevelDB 当前主线要求 C++17，CMake 工程要求 CMake 3.22 或更新版本。因此，需要提前准备合适的工具链。&lt;/p&gt;
+&lt;h2 id=&#34;22-安装-xcode-command-line-tools&#34;&gt;2.2 安装 Xcode Command Line Tools&lt;/h2&gt;
+&lt;p&gt;macOS 可以直接使用 Apple 提供的 Clang 工具链。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>
